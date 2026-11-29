@@ -175,6 +175,7 @@ class DeviceSession:
         self._barge_frames = []
         self._barge_frames_limit = BARGE_IN_FRAMES
         self._barge_task = None
+        self._barge_seen = 0
         self._barge_cooldown_until = 0.0
         self._realtime = False
         self._fallback_ms = 0
@@ -399,6 +400,7 @@ class DeviceSession:
         """
         if self._barge_in is None or self._transcribe is None:
             return
+        self._barge_seen += 1
         self._barge_frames.append(chunk)
         if len(self._barge_frames) > self._barge_frames_limit:
             self._barge_frames.pop(0)
@@ -785,6 +787,12 @@ class DeviceSession:
         finally:
             self._playback -= 1
             if self._playback <= 0:
+                if self._barge_in is not None and self._barge_seen:
+                    # 调试用：播报期间到底有没有上行、VAD 听没听到人说话
+                    print("🎚 播报期间上行 %d 帧，VAD 语音 %dms"
+                          % (self._barge_seen, self._barge_in.speech_ms),
+                          flush=True)
+                self._barge_seen = 0
                 self._barge_frames = []
                 if self._barge_in is not None:
                     self._barge_in.reset()
