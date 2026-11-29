@@ -8,6 +8,7 @@
 """
 import re
 
+from agent.dates import parse_date_text
 from config import PENDING_ACTION_TTL_SECONDS
 from domain.store import AgentStore, normalize_text
 
@@ -20,6 +21,12 @@ RECUR_TRIGGERS = (
     "每天", "每日", "每晚", "每周", "每星期", "每月", "每年", "天天", "每个星期",
 )
 REMIND_WORDS = ("提醒", "叫我", "喊我", "通知我")
+
+# 槽位回答应该像个名字（「自己家」「爸妈家」「蒙牛的」），不是又一句完整的话。
+# 2026-11-29 踩到：问「是哪里的电费？」时用户又重复了一遍「明天提醒我交电费」，
+# 整句被当成地点存进 entities，之后每次提到电费都被拼成「明天提醒我交电费，<原话>」，
+# 模型据此把别的任务一起改错（交水费改到了电费那条上）。
+SLOT_VALUE_MAX_CHARS = 12
 
 # 规则注册表：新增一类歧义 = 加一条规则，不用改主流程
 RULES = (
@@ -141,6 +148,12 @@ class Clarifier:
             return None
 
         entities = self.store.list_entities(entity_type)
+        # 库里躺着不像名字的实体（历史脏数据）就当没有：否则每句话都会被它拼一段
+        # 莫名其妙的前缀，模型照着这段字面去改别的任务（见 SLOT_VALUE_MAX_CHARS）
+        entities = [
+            entity for entity in entities
+            if self._looks_like_slot_value(entity.get("canonical_name"))
+        ]
         question_base = rule["question"].format(trigger=trigger)
 
         if not entities:
@@ -219,6 +232,26 @@ class Clarifier:
 
     # ---------- 追问与合并 ----------
 
+    def _looks_like_slot_value(self, text):
+        """这句话像不像一个槽位值（地点/物品名），而不是又一句请求。
+
+        「自己家」「爸妈家」「烟台的家」算；「明天提醒我交电费」「下周三」不算。
+        判据只有确定性的几条，不猜语义：太长、带提醒类说法、带账单名、能被
+        日期解析器认出来，都当新请求。
+        """
+        normalized = normalize_text(text)
+        if not normalized or len(normalized) > SLOT_VALUE_MAX_CHARS:
+            return False
+        if any(word in normalized for word in REMIND_WORDS):
+            return False
+        if any(word in normalized for word in BILL_TRIGGERS):
+            return False
+        if any(word in normalized for word in RECUR_TRIGGERS):
+            return False
+        if parse_date_text(text):
+            return False
+        return True
+
     def _ask(self, conversation_id, text, missing_slot, question, candidates):
         pending_id = self.store.create_pending(
             conversation_id,
@@ -260,6 +293,13 @@ class Clarifier:
         if not canonical:
             self.store.clear_pending(pending["id"])
             return {"kind": "cancelled", "reply": "没听清，先不记了。"}
+
+        # 用户没回答这个问题，而是又说了完整的一句（「明天提醒我交电费」）：
+        # 别把整句当成地点/物品名存下来，清掉追问、按新请求处理
+        if chosen is None and pending["missing_slot"] in ("property", "product") \
+                and not self._looks_like_slot_value(answer):
+            self.store.clear_pending(pending["id"])
+            return None
 
         if pending["missing_slot"] == "property":
             self.store.add_entity("property", canonical, aliases=[answer])

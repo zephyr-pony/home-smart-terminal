@@ -70,6 +70,40 @@ def test_property_alias_skips_clarification():
     assert clarifier.check("咱家明天要交电费", "c1") is None
 
 
+def test_bill_answer_that_repeats_a_request_is_not_stored_as_property():
+    """没回答「哪个家」、又说了完整一句时，别把整句存成地点（2026-11-29 真机踩到）。
+
+    存进去之后每次提到电费/水费都会被拼成「明天提醒我交电费，<原话>」，
+    模型照着这段字面把别的任务也改了。
+    """
+    clarifier = make_clarifier()
+    first = clarifier.check("明天提醒我交电费", "c1")
+    assert first["kind"] == "clarify"
+
+    assert clarifier.check("明天提醒我交电费", "c1") is None
+    assert clarifier.store.list_entities("property") == []
+    assert clarifier.store.get_pending("c1") is None
+
+
+def test_bill_answer_that_is_just_a_time_is_not_stored_as_property():
+    clarifier = make_clarifier()
+    clarifier.check("明天提醒我交电费", "c1")
+
+    assert clarifier.check("明天", "c1") is None
+    assert clarifier.store.list_entities("property") == []
+
+
+def test_garbage_property_entity_is_ignored_instead_of_prefixed():
+    """库里的历史脏数据（整句被当成地点）不该再往每句话前面拼一段。"""
+    clarifier = make_clarifier()
+    clarifier.store.add_entity("property", "明天提醒我交电费")
+
+    result = clarifier.check("明天要交电费", "c1")
+
+    assert result["kind"] == "clarify"
+    assert result["pending_action"]["missing_slot"] == "property"
+
+
 def test_bill_completion_skips_clarification():
     clarifier = make_clarifier()
     clarifier.store.add_entity("property", "自己家")
