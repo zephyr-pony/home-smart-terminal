@@ -129,9 +129,10 @@ class DeviceSession:
             await self._close()
             return
         self.session_id = uuid.uuid4().hex
-        self.log.info(
-            "设备连接 session=%s device=%s", self.session_id, self.device_id
-        )
+        # 用 print 不用 logger：项目里 `logging` 没配 handler，INFO 在容器日志里
+        # 看不到（只剩 WARNING 以上）。设备连接/断开是运维要盯的信号，别让它消失。
+        print("🔌 设备连接 session=%s device=%s"
+              % (self.session_id, self.device_id or "?"), flush=True)
         await self._send({
             "type": "hello",
             "transport": "websocket",
@@ -144,10 +145,8 @@ class DeviceSession:
             },
         })
         await self._loop()
-        self.log.info(
-            "设备断开 session=%s 上行 %d 帧 / %d 字节",
-            self.session_id, self.audio_frames, self.audio_bytes,
-        )
+        print("🔌 设备断开 session=%s 上行 %d 帧 / %d 字节"
+              % (self.session_id, self.audio_frames, self.audio_bytes), flush=True)
 
     # ---------- 握手与循环 ----------
 
@@ -157,14 +156,18 @@ class DeviceSession:
                 self.websocket.receive(), HELLO_TIMEOUT_SECONDS
             )
         except Exception:
-            self.log.info("设备连上但没发 hello（%ds 超时）", HELLO_TIMEOUT_SECONDS)
+            print("⚠️ 设备连上但 %d 秒没发 hello" % HELLO_TIMEOUT_SECONDS, flush=True)
             return None
         text = message.get("text") or ""
         try:
             payload = json.loads(text)
         except ValueError:
+            print("⚠️ 设备第一条消息不是 JSON：%r" % text[:80], flush=True)
             return None
         if not isinstance(payload, dict) or payload.get("type") != "hello":
+            # 真机上见过重连时先发一条别的（多半是上一轮残余的 listen/abort），
+            # 原样打出来才能判断是哪种——否则只能看到「连上又断了」。
+            print("⚠️ 设备第一条不是 hello：%s" % text[:120], flush=True)
             return None
         self.device_id = str(payload.get("device_id") or "")[:64]
         return payload
