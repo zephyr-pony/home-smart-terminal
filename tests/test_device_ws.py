@@ -314,6 +314,61 @@ def test_silence_sends_the_device_back_to_standby(monkeypatch):
     assert fake.calls == []
 
 
+def test_idle_link_gets_a_heartbeat_before_the_device_times_out(monkeypatch):
+    """固件「120 秒收不到服务端数据」就判通道超时：隔两分钟再唤醒会先重连，
+    还会丢掉唤醒词文本。待机时定期发一条 session idle 把计时刷掉。"""
+    _configure(monkeypatch)
+    monkeypatch.setattr(device_ws_module, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(device_ws_module, "HEARTBEAT_QUIET_SECONDS", 0)
+    monkeypatch.setattr(device_ws_module, "IDLE_AFTER_VOICE_SECONDS", 30)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        event = ws.receive_json()
+
+    assert event["type"] == "session"
+    assert event["state"] == "idle"
+    assert event["session_id"] == session_id
+
+
+def test_heartbeat_does_not_interrupt_a_link_with_fresh_traffic(monkeypatch):
+    """链路刚有动静就别发心跳：设备在聆听态收到 idle 会被强行打断。"""
+    fake = _configure(monkeypatch, stub="小马")
+    monkeypatch.setattr(device_ws_module, "HEARTBEAT_SECONDS", 0.02)
+    monkeypatch.setattr(device_ws_module, "HEARTBEAT_QUIET_SECONDS", 30)
+    monkeypatch.setattr(device_ws_module, "IDLE_AFTER_VOICE_SECONDS", 30)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+
+    assert not [event for event in events if event["type"] == "session"]
+    assert fake.calls == []
+
+
+def test_events_that_arrive_before_hello_are_replayed_in_order(monkeypatch):
+    """重连时设备可能先把攒着的事件/音频发上来：握手后按原序补处理，别丢这一段。"""
+    fake = _configure(monkeypatch, stub="小马")
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        ws.send_json({"type": "listen", "state": "start", "session_id": "early"})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": "early"})
+        session_id = _hello(ws)["session_id"]
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "在呢" in spoken
+    assert fake.calls == []
+
+
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):
     """④：设备唤醒后把「小马」发上来，这是「我在听」，不是让模型回答「谁是小马」。"""
     fake = _configure(monkeypatch, stub="小马")

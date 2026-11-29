@@ -40,6 +40,13 @@ AUDIO_TIMEOUT_SECONDS = 15
 # 多久没声音就让设备回待机（和小智上游的 idle_after_voice_time 对齐）：
 # 不回落的话设备会一直开着麦克风往上传，费电也占着上行。
 IDLE_AFTER_VOICE_SECONDS = 15
+# 待机心跳：固件 `Protocol::IsTimeout()` 是「距上次收到服务端数据超过 120 秒」就判
+# 通道超时——待机时我们一句话不说，于是隔 2 分钟再喊唤醒词，设备会先重连，而且在
+# 这条重连路径上**丢掉唤醒词文本**（真机 2026-11-29 踩到：没有 `>> 小马`，我们也就没
+# 回「在呢」）。定期发一条无害的 `session idle` 把那个时间戳刷新掉。
+# 60 秒一次，留足余量；设备正在聆听时不发（见 `_heartbeat_loop` 的静默判断）。
+HEARTBEAT_SECONDS = 60
+HEARTBEAT_QUIET_SECONDS = 30
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -110,6 +117,12 @@ class DeviceSession:
         self._audio_slots = None
         self.session_id = ""
         self.device_id = ""
+        # 固件的 hello 里没有 device_id，身份在 Device-Id 头里（server 把它拼成
+        # "device:<id>" 传进来）；不从这儿取，日志里永远是 "device=?"。
+        if self.client_id.startswith("device:"):
+            tag = self.client_id.split(":", 1)[1]
+            if tag and tag != "unknown":
+                self.device_id = tag
         self.audio_frames = 0
         self.audio_bytes = 0
         self._frames = []
@@ -117,6 +130,9 @@ class DeviceSession:
         self.log = log or logger
         self._turn = None
         self._idle_task = None
+        self._heartbeat_task = None
+        # 最近一次收到设备消息的时刻（心跳用它判断链路是不是闲着）
+        self._last_rx = 0.0
         self._closed = False
 
     # ---------- 对外 ----------
@@ -124,11 +140,12 @@ class DeviceSession:
     async def run(self):
         await self.websocket.accept()
         self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
-        hello = await self._read_hello()
+        hello, pending = await self._read_hello()
         if hello is None:
             await self._close()
             return
         self.session_id = uuid.uuid4().hex
+        self._last_rx = time.monotonic()
         # 用 print 不用 logger：项目里 `logging` 没配 handler，INFO 在容器日志里
         # 看不到（只剩 WARNING 以上）。设备连接/断开是运维要盯的信号，别让它消失。
         print("🔌 设备连接 session=%s device=%s"
@@ -144,6 +161,14 @@ class DeviceSession:
                 "frame_duration": FRAME_MS,
             },
         })
+        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+        # 握手期间排队的消息（重连时可能先到）现在按原序补处理
+        for kind, item in pending:
+            if kind == "bytes":
+                self._remember_audio(item)
+                self._touch()
+            else:
+                await self._handle(item)
         await self._loop()
         print("🔌 设备断开 session=%s 上行 %d 帧 / %d 字节"
               % (self.session_id, self.audio_frames, self.audio_bytes), flush=True)
@@ -151,26 +176,58 @@ class DeviceSession:
     # ---------- 握手与循环 ----------
 
     async def _read_hello(self):
-        try:
-            message = await asyncio.wait_for(
-                self.websocket.receive(), HELLO_TIMEOUT_SECONDS
-            )
-        except Exception:
-            print("⚠️ 设备连上但 %d 秒没发 hello" % HELLO_TIMEOUT_SECONDS, flush=True)
-            return None
-        text = message.get("text") or ""
-        try:
-            payload = json.loads(text)
-        except ValueError:
-            print("⚠️ 设备第一条消息不是 JSON：%r" % text[:80], flush=True)
-            return None
-        if not isinstance(payload, dict) or payload.get("type") != "hello":
-            # 真机上见过重连时先发一条别的（多半是上一轮残余的 listen/abort），
-            # 原样打出来才能判断是哪种——否则只能看到「连上又断了」。
-            print("⚠️ 设备第一条不是 hello：%s" % text[:120], flush=True)
-            return None
-        self.device_id = str(payload.get("device_id") or "")[:64]
-        return payload
+        """等 hello。期间已收到的音频/控制消息先存着，握手完再按原序处理。
+
+        真机重连时可能先把它攒着的唤醒词音频、`listen` 事件发上来（2026-11-29 见过
+        连上又断）。上来就要求「第一条必须是 hello」会把整段唤醒丢掉，所以这里
+        只等 hello，其余消息排队，不当成错误。
+        """
+        pending = []
+        deadline = time.monotonic() + HELLO_TIMEOUT_SECONDS
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("⚠️ 设备连上但 %d 秒没发 hello" % HELLO_TIMEOUT_SECONDS,
+                      flush=True)
+                return None, pending
+            try:
+                message = await asyncio.wait_for(
+                    self.websocket.receive(), remaining
+                )
+            except asyncio.TimeoutError:
+                print("⚠️ 设备连上但 %d 秒没发 hello" % HELLO_TIMEOUT_SECONDS,
+                      flush=True)
+                return None, pending
+            except Exception:
+                return None, pending
+            if message.get("type") == "websocket.disconnect":
+                return None, pending
+            chunk = message.get("bytes")
+            if chunk is not None:
+                # 音频也排队：单把音频立刻塞进 _frames 会打乱「start 清空 →
+                # 音频 → stop 成一轮」的顺序，握手后反而丢了这一段。
+                pending.append(("bytes", chunk))
+                continue
+            text = message.get("text") or ""
+            try:
+                payload = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("type") == "hello":
+                self.device_id = str(payload.get("device_id") or self.device_id)[:64]
+                return payload, pending
+            pending.append(("json", payload))
+
+    def _remember_audio(self, chunk):
+        self._last_rx = time.monotonic()
+        self.audio_frames += 1
+        self.audio_bytes += len(chunk)
+        if len(self._frames) < MAX_AUDIO_FRAMES:
+            self._frames.append(chunk)
+        else:
+            self._dropped_frames += 1
 
     async def _loop(self):
         while not self._closed:
@@ -182,17 +239,13 @@ class DeviceSession:
                 break
             chunk = message.get("bytes")
             if chunk is not None:
-                self.audio_frames += 1
-                self.audio_bytes += len(chunk)
-                if len(self._frames) < MAX_AUDIO_FRAMES:
-                    self._frames.append(chunk)
-                else:
-                    self._dropped_frames += 1
+                self._remember_audio(chunk)
                 self._touch()
                 continue
             text = message.get("text")
             if not text:
                 continue
+            self._last_rx = time.monotonic()
             try:
                 payload = json.loads(text)
             except ValueError:
@@ -202,11 +255,41 @@ class DeviceSession:
         await self._cancel_turn()
         if self._idle_task is not None:
             self._idle_task.cancel()
+        if self._heartbeat_task is not None:
+            self._heartbeat_task.cancel()
+
+    async def _heartbeat_loop(self):
+        """待机时定期发 `session idle`，把设备的「通道超时」计时刷掉。
+
+        固件按「距上次收到服务端数据 > 120 秒」判超时，而待机时我们本就一句话不说。
+        设备在空闲态收到 `session idle` 不会改变状态（只在聆听态才回待机），
+        所以这条既是心跳又无害；链路刚有动静（30 秒内）就不发，别打断正在聆听的人。
+        """
+        while not self._closed:
+            try:
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+            except asyncio.CancelledError:
+                return
+            if self._closed:
+                return
+            if time.monotonic() - self._last_rx < HEARTBEAT_QUIET_SECONDS:
+                continue
+            try:
+                await self._send({
+                    "type": "session", "state": "idle",
+                    "session_id": self.session_id,
+                })
+            except Exception:
+                return
 
     async def _handle(self, payload):
         kind = payload.get("type")
         if kind == "listen":
             state = payload.get("state")
+            # 设备侧事件很少，打一行便于对照真机日志（日志是唯一的观测通道）
+            heard = str(payload.get("text") or "").strip()
+            print("🎧 设备 listen=%s%s" % (state, (" 文本=%s" % heard) if heard else ""),
+                  flush=True)
             if state == "start":
                 # 新一轮开始：上一轮还没说完就停掉（打断），音频重新攒
                 await self._cancel_turn()
@@ -291,6 +374,8 @@ class DeviceSession:
 
         if not text:
             # 没有识别能力就不假装听懂；真听到了但没听清，就说一句
+            print("📝 识别：%s（%d 帧）" % ("没听清" if heard else "没听到",
+                                         len(frames)), flush=True)
             await self._send({
                 "type": "stt", "text": "", "session_id": self.session_id,
             })
@@ -298,6 +383,7 @@ class DeviceSession:
                 await self._speak(EMPTY_SPEECH_REPLY)
             return
 
+        print("📝 识别：%s" % text[:80], flush=True)
         await self._send({
             "type": "stt", "text": text, "session_id": self.session_id,
         })
