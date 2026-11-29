@@ -174,7 +174,7 @@ run_eval() {
         return 0
     fi
 
-    local sha stamp name prev out decision
+    local sha stamp name prev out decision score summary
     sha=$(git rev-parse --short HEAD)
     stamp=$(date '+%Y%m%d-%H%M')
     name="deploy-$sha-$stamp.json"
@@ -204,13 +204,22 @@ run_eval() {
     # 基线 = data/eval 里除了这份以外最新的一份（手跑的 server-*.json 也算）
     prev=$(ls -1t "$EVAL_DIR"/*.json 2>/dev/null | grep -vF "/$name" | head -1)
     if [ -z "$prev" ]; then
-        log "📊 第一份评测结果，留作基线：$EVAL_DIR/$name"
+        summary=$(python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+s = d['summary']
+print('%d/%d' % (s['passed'], s['scored']))
+" "$EVAL_DIR/$name" 2>/dev/null || echo '?')
+        log "📊 第一份评测结果（$summary），留作基线：$EVAL_DIR/$name"
         rm -f "$out"
         return 0
     fi
 
     python3 "$REPO/scripts/eval_deploy.py" "$prev" "$EVAL_DIR/$name" >"$out" 2>&1
     decision=$(tail -1 "$out")
+    # 日志里只留能回看的一行：分数是涨还是跌，比「有变化」有用
+    score=$(grep -m1 '计分通过' "$out" | sed 's/^[[:space:]]*//')
+    [ -n "$score" ] || score="计分通过（读不出）"
     case "$decision" in
         KEEP|DROP)
             sed '$d' "$out" | sed 's/^/    /'
@@ -222,13 +231,13 @@ run_eval() {
     esac
     case "$decision" in
         KEEP)
-            log "📊 和 $(basename "$prev") 比有变化，结果已留：$EVAL_DIR/$name"
+            log "📊 $score —— 和 $(basename "$prev") 比有变化，结果已留：$EVAL_DIR/$name"
             ;;
         DROP)
             # 和上一份一模一样就不留：每次部署攒一个几乎相同的文件，反而看不出哪次真的不同
             rm -f "$EVAL_DIR/$name"
             docker exec "$SERVICE" rm -f "$EVAL_CONTAINER_DIR/$name" >/dev/null 2>&1 || true
-            log "📊 和 $(basename "$prev") 一致，不留新文件"
+            log "📊 $score —— 和 $(basename "$prev") 一致，不留新文件"
             ;;
         *)
             log "⚠️ 和 $(basename "$prev") 比不了，结果已留：$EVAL_DIR/$name"
