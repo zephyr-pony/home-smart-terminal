@@ -2,6 +2,8 @@
 
 不需要真机：协议形状以 `scripts/xiaozhi_probe.py` 为准，这里用 TestClient 当设备。
 """
+import asyncio
+import json
 import threading
 
 import pytest
@@ -311,6 +313,49 @@ def test_audio_frames_are_sent_between_tts_events(monkeypatch):
         assert ws.receive_json()["state"] == "sentence_start"
         assert ws.receive_bytes() == b"\x01\x02" * 10
         assert ws.receive_json()["state"] == "stop"
+
+
+def test_next_sentence_is_synthesized_while_the_previous_one_is_sent(monkeypatch):
+    """阶段③的体验优化：预合成要重叠，不然四句话就是串行等四遍 edge-tts。"""
+    events = []
+
+    async def timed_audio(sentence):
+        events.append(("start", sentence))
+        await asyncio.sleep(0.05)
+        events.append(("end", sentence))
+        yield b"\x09"
+
+    class MultiSentenceAssistant:
+        def __init__(self):
+            self.calls = []
+
+        def process_text(self, text, client_id=None, **kwargs):
+            self.calls.append((text, client_id))
+            return {"type": "chat", "reply": "好。明天下午三点。还有别的吗？"}
+
+    _configure(monkeypatch, stub="提醒我交电费", assistant=MultiSentenceAssistant())
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server, "_device_speak_audio", timed_audio)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events_seen = []
+        while True:
+            message = ws.receive()
+            if message.get("text"):
+                payload = json.loads(message["text"])
+                events_seen.append(payload)
+                if payload.get("type") == "tts" and payload.get("state") == "stop":
+                    break
+
+    # 第二句在第一句结束前就开工了（串行实现里 start-B 必然在 end-A 之后）
+    assert events.index(("start", "明天下午三点。")) < events.index(("end", "好。"))
+    # 但下发顺序仍然是原句序
+    starts = [event["text"] for event in events_seen
+              if event.get("state") == "sentence_start"]
+    assert starts == ["好。", "明天下午三点。", "还有别的吗？"]
 
 
 def test_audio_failure_degrades_to_subtitles(monkeypatch):

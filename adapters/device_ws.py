@@ -30,6 +30,9 @@ FRAME_MS = 60
 MAX_SENTENCE_CHARS = 60
 # 最多缓存 30 秒上行音频：麦克风卡住时别把内存吃光
 MAX_AUDIO_FRAMES = 30 * 1000 // FRAME_MS
+# 同时预合成几句话：edge-tts 一句 2–3 秒，并行才不至于句间空等。
+# 别开太大——对端是第三方服务，2–3 路并发一般就到顶了。
+AUDIO_PREFETCH = 3
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -92,6 +95,8 @@ class DeviceSession:
         self._transcribe = transcribe
         # speak_audio(text) → async iterator[bytes]（Opus 包）；None = 只发字幕
         self._speak_audio = speak_audio
+        # 预合成并发闸门在 run() 里建：Python 3.9 的 Semaphore 构造时要拿事件循环
+        self._audio_slots = None
         self.session_id = ""
         self.device_id = ""
         self.audio_frames = 0
@@ -106,6 +111,7 @@ class DeviceSession:
 
     async def run(self):
         await self.websocket.accept()
+        self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
         hello = await self._read_hello()
         if hello is None:
             await self._close()
@@ -260,7 +266,13 @@ class DeviceSession:
             await self._speak(reply)
 
     async def _speak(self, text):
-        """按句下发播报：字幕逐句，音频（阶段③）跟着每句走。"""
+        """按句下发播报：字幕逐句，音频跟着每句走。
+
+        下一句的合成**提前开跑**（阶段③的体验优化）：edge-tts 一句 2–3 秒，
+        四句话串行合成就是 10 秒，设备在句与句之间会明显空等。这里按句并行
+        预合成（最多 `AUDIO_PREFETCH` 句同时在合成），但**下发顺序不变**——
+        设备听到的仍然是原句序。
+        """
         await self._send({
             "type": "llm", "emotion": "neutral", "text": text,
             "session_id": self.session_id,
@@ -269,33 +281,49 @@ class DeviceSession:
             "type": "tts", "state": "start", "session_id": self.session_id,
         })
         sentences = split_sentences(text)
-        for sentence in sentences:
-            await self._send({
-                "type": "tts", "state": "sentence_start", "text": sentence,
-                "session_id": self.session_id,
-            })
-            await self._send_audio(sentence)
+        tasks = []
+        try:
+            for sentence in sentences:
+                tasks.append(asyncio.ensure_future(self._render(sentence)))
+            for sentence, task in zip(sentences, tasks):
+                packets = await task
+                await self._send({
+                    "type": "tts", "state": "sentence_start", "text": sentence,
+                    "session_id": self.session_id,
+                })
+                for packet in packets or ():
+                    await self.websocket.send_bytes(packet)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
         await self._send({
             "type": "tts", "state": "stop", "session_id": self.session_id,
         })
 
-    async def _send_audio(self, sentence):
-        """一句话的 Opus 包。合不出来就只放字幕，别把整轮对话搞崩。"""
+    async def _render(self, sentence):
+        """合成一句话的 Opus 包（只合成，不下发）→ 让下一句能提前开工。
+
+        合不出来返回空列表：只放字幕，别把整轮对话搞崩；预合成彼此独立，
+        一句失败不该连累其它句。
+        """
         if self._speak_audio is None:
-            return
-        packets = 0
-        try:
-            async for packet in self._speak_audio(sentence):
-                if not packet:
-                    continue
-                await self.websocket.send_bytes(packet)
-                packets += 1
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            self.log.warning("出声失败（只发字幕）：%s", exc)
-            return
-        self.log.debug("下发 %d 个 Opus 包（%s）", packets, sentence[:20])
+            return []
+        if self._audio_slots is None:
+            self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
+        async with self._audio_slots:
+            packets = []
+            try:
+                async for packet in self._speak_audio(sentence):
+                    if packet:
+                        packets.append(packet)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.log.warning("出声失败（只发字幕）：%s", exc)
+                return []
+            self.log.debug("预合成 %d 个 Opus 包（%s）", len(packets), sentence[:20])
+            return packets
 
     # ---------- 底层 ----------
 
