@@ -9,6 +9,11 @@ agent loop，回答的是「用户那句话，小马到底做对没有」。慢�
         python scripts/eval_accuracy.py --json data/eval/2026-11-28.json
         python scripts/eval_accuracy.py --baseline data/eval/2026-11-28.json
 
+部署脚本会在部署完后自动跑一遍（见 `scripts/deploy_server.sh`），所以它**不能**
+往正式库写东西：用例的数据全在内存里，对话记录和思考日志在导入配置前就关掉。
+那两条不是可选项——43 句测试话进 `dialogue.db` 会被当晚的画像提炼当原料，
+「我家在杭州」这种句子混进去就成了用户偏好。
+
 判据只卡「做对没有」，不卡措辞：类型、调用到的工具、库里的状态、以及回复里必须
 出现/不能出现的关键事实（日期、名字、号码）。措辞好坏靠人看最后一列。
 
@@ -29,6 +34,12 @@ import os
 import sys
 import time
 from datetime import date, datetime, timedelta
+
+# 评测是「批量制造对话」，不该进正式库：在导入 config 之前关掉这两条旁路。
+# load_dotenv() 默认不覆盖已有的环境变量，所以这里设了就一定生效；conftest.py
+# 对 pytest 用的是同一种手法。放在最前面是因为对话/思考开关都是导入时读一次。
+os.environ["DIALOGUE_ENABLED"] = "0"
+os.environ["THINKING_LOG_ENABLED"] = "0"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)

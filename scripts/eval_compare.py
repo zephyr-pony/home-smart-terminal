@@ -63,6 +63,35 @@ def load(path):
     return data
 
 
+def case_names(data):
+    """这一份结果跑了哪些用例。"""
+    return {
+        str(item.get("name"))
+        for item in data.get("cases") or []
+        if isinstance(item, dict)
+    }
+
+
+def failure_names(data):
+    """失败的是哪几条（含已知问题）。"""
+    return {
+        str(item.get("name"))
+        for item in data.get("cases") or []
+        if isinstance(item, dict) and not item.get("ok")
+    }
+
+
+def same_results(prev, cur):
+    """两次结果是不是「一回事」：同一批用例、同一批失败。
+
+    部署后每次都跑一遍评测，如果每次都存一份，一周就是几十个几乎一样的文件，
+    比没有更难看。判据按**集合**而不是通过数：43 条里一条修好、一条改坏，
+    通过数不变，但那是必须留下来的变化。
+    """
+    return case_names(prev) == case_names(cur) \
+        and failure_names(prev) == failure_names(cur)
+
+
 def _by_name(data):
     return {
         str(item.get("name")): item

@@ -113,6 +113,32 @@ def test_report_says_no_regression_when_nothing_changed():
     assert "没有回归" in lines
 
 
+def test_same_results_when_failures_are_the_same():
+    """部署后每次跑一遍评测：失败的是同一批，就不值得再存一份。"""
+    prev = _result([_case("提醒：a", False), _case("记忆：b", True)])
+    cur = _result([_case("提醒：a", False, seconds=9.9), _case("记忆：b", True)])
+
+    assert eval_compare.failure_names(prev) == {"提醒：a"}
+    assert eval_compare.same_results(prev, cur)
+
+
+def test_same_results_notices_a_trade():
+    """一条修好、一条改坏：通过数没变，但这是必须留下来的变化。"""
+    prev = _result([_case("提醒：a", False), _case("提醒：b", True)])
+    cur = _result([_case("提醒：a", True), _case("提醒：b", False)])
+
+    assert not eval_compare.same_results(prev, cur)
+
+
+def test_same_results_notices_a_changed_case_list():
+    """用例集变了（加了新用例）也值得留一份，否则分母对不上。"""
+    prev = _result([_case("提醒：a", True)])
+    cur = _result([_case("提醒：a", True), _case("提醒：新加的", True)])
+
+    assert eval_compare.case_names(cur) == {"提醒：a", "提醒：新加的"}
+    assert not eval_compare.same_results(prev, cur)
+
+
 def test_load_rejects_a_file_without_cases(tmp_path):
     path = tmp_path / "nope.json"
     path.write_text(json.dumps({"hello": 1}), encoding="utf-8")

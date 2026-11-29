@@ -354,9 +354,10 @@ docker exec -i xiaoma python -c "from adapters.web import fetch; print(fetch('ht
 （`up -d` 认为镜像没变就不 recreate），跑的还是旧代码。现在把部署放在服务器上：
 
 ```bash
-sudo /opt/opencode-my/scripts/deploy_server.sh          # 拉 GitHub master → 重建 → 健康检查
+sudo /opt/opencode-my/scripts/deploy_server.sh          # 拉 GitHub master → 重建 → 健康检查 → 评测
 sudo /opt/opencode-my/scripts/deploy_server.sh --check  # 只看有哪些新提交
 sudo /opt/opencode-my/scripts/deploy_server.sh --build  # 只改了文档也强制重建
+sudo /opt/opencode-my/scripts/deploy_server.sh --no-eval # 部署完不跑评测
 ```
 
 装好的机器上还有个短名字（软链到同一份脚本，改了脚本不用重新安装）：
@@ -374,12 +375,22 @@ sudo xiaoma-deploy          # 平时用这个
 5. `docker tag` 当前镜像当回滚点 → 重建 → `up -d --force-recreate`
 6. 轮询 `http://127.0.0.1:8208/healthz`（默认 90 秒）；**失败自动回滚**：
    代码 `git reset --hard` 回旧提交、镜像换回旧 tag、容器重建、再验一次
-7. 每一步写 `/var/log/xiaoma-deploy.log`
+7. 健康检查过了再跑一遍准确率评测（`scripts/eval_accuracy.py`，真模型 43 条，约 4 分钟）
+8. 每一步写 `/var/log/xiaoma-deploy.log`
+
+第 7 步是**观测，不是部署步骤**：43 条里挂几条只写日志告警，不回滚——这时服务已经
+健康，为一次模型抖动把整套退回去不划算。结果存 `data/eval/deploy-<sha>-<时间>.json`，
+和上一份的用例集合、失败集合都一样就删掉（`DROP`），有变化才留（`KEEP`），
+否则一周就是几十个几乎相同的文件。改工具描述、换模型这种「pytest 查不出、但模型
+真的会做错」的回归靠它兜住（2026-11-29 就是它先抓到「取快递改到后天」被多问一句）。
+细节在 `scripts/deploy_server.sh` 的 `run_eval`，对比逻辑是 `scripts/eval_deploy.py`
+（复用 `scripts/eval_compare.py`）。
 
 实测（Gen10 Plus，四个容器在跑）：**有代码更新的一次部署 17 秒**（镜像层已缓存），
-无更新时 2 秒（只 fetch 比对，不动容器）。`flock` 锁在 `/run/lock/xiaoma-deploy.lock`，
-同一时间只有一个部署在跑；**别把锁放回仓库里**——它会出现在 `git status` 里，把
-「工作区必须干净」这条自己判成脏（踩过）。
+之后评测 4 分钟；无更新时 2 秒（只 fetch 比对，不动容器）。`flock` 锁在
+`/run/lock/xiaoma-deploy.lock`，同一时间只有一个部署在跑（评测期间也算占用）；
+**别把锁放回仓库里**——它会出现在 `git status` 里，把「工作区必须干净」这条自己
+判成脏（踩过）。
 
 仓库是公开的，所以拉取不需要密钥。它只部署小马这一套 compose；小智
 （`/opt/xiaozhi-server`）和 HA（`data/homeassistant`）是各自独立的项目，不在这里做。

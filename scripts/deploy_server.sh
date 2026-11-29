@@ -6,13 +6,19 @@
 # 这里一条命令，步骤顺序固定，失败自己退回去。
 #
 # 用法（服务器上，root）：
-#   sudo /opt/opencode-my/scripts/deploy_server.sh          # 有更新就部署
+#   sudo /opt/opencode-my/scripts/deploy_server.sh          # 有更新就部署，部署完自动评测
 #   sudo /opt/opencode-my/scripts/deploy_server.sh --check  # 只看有没有更新，不动
 #   sudo ... --build                                        # 只改了文档也重建镜像
 #   sudo ... --force                                        # 工作区有改动也硬来（先 stash）
+#   sudo ... --no-eval                                      # 部署后不跑准确率评测
 #
 # 环境变量：DEPLOY_PROXY（默认 http://127.0.0.1:10808）、REMOTE_URL、BRANCH、
-#           HEALTH_TIMEOUT（默认 90 秒）、DEPLOY_LOG。
+#           HEALTH_TIMEOUT（默认 90 秒）、DEPLOY_LOG、
+#           EVAL_ENABLE=0 跳过评测、EVAL_TIMEOUT（默认 900 秒）、EVAL_DIR。
+#
+# 为什么部署完要跑评测：改工具描述或编排的回归，pytest 拦不住——错的是模型的理解，
+# 只有那 43 条固定输入能看出来（2026-11-29 就是它先抓到「取快递改到后天」被多问了
+# 一句）。真模型约 4 分钟，结果存 `data/eval/`，和上一份一样就不留；**只告警不回滚**。
 #
 # 只部署小马（默认空间的那套 compose）。小智和 HA 是各自独立的项目
 # （/opt/xiaozhi-server、data/homeassistant），改它们不在这里做。
@@ -27,6 +33,11 @@ HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:8208/healthz}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-90}
 SERVICE=${SERVICE:-xiaoma}
 LOG=${DEPLOY_LOG:-/var/log/xiaoma-deploy.log}
+# 部署后评测：真模型 43 条，约 4 分钟。EVAL_ENABLE=0 或 --no-eval 跳过。
+EVAL_ENABLE=${EVAL_ENABLE:-1}
+EVAL_TIMEOUT=${EVAL_TIMEOUT:-900}
+EVAL_DIR=${EVAL_DIR:-$REPO/data/eval}
+EVAL_CONTAINER_DIR=${EVAL_CONTAINER_DIR:-/data/eval}
 
 MODE=deploy
 FORCE=0
@@ -36,8 +47,9 @@ for arg in "$@"; do
         --check) MODE=check ;;
         --build) FORCE_BUILD=1 ;;
         --force) FORCE=1 ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
-        *) echo "不认识的参数：$arg（--check / --build / --force）" >&2; exit 2 ;;
+        --no-eval) EVAL_ENABLE=0 ;;
+        -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
+        *) echo "不认识的参数：$arg（--check / --build / --force / --no-eval）" >&2; exit 2 ;;
     esac
 done
 
@@ -141,6 +153,78 @@ rollback() {
     exit 1
 }
 
+# 部署后评测：真模型跑那 43 条固定输入，和上一份比。
+# **只告警不回滚**：走到这里服务已经健康了，为一次模型抖动把整套退回去不划算。
+run_eval() {
+    if [ "$EVAL_ENABLE" != "1" ]; then
+        log "（--no-eval / EVAL_ENABLE=0：跳过部署后评测）"
+        return 0
+    fi
+
+    local sha stamp name prev out decision
+    sha=$(git rev-parse --short HEAD)
+    stamp=$(date '+%Y%m%d-%H%M')
+    name="deploy-$sha-$stamp.json"
+    out=${TMPDIR:-/tmp}/xiaoma-eval-$$.txt
+    mkdir -p "$EVAL_DIR" 2>/dev/null || true
+
+    log "=== 部署后评测（真模型 43 条，约 4 分钟；--no-eval 可跳过）==="
+    # 评测脚本自己关掉了对话记录和思考日志（见 eval_accuracy.py 开头），
+    # 否则 43 句测试话会进 dialogue.db，当晚的画像提炼会拿它当原料。
+    timeout "$EVAL_TIMEOUT" docker exec "$SERVICE" \
+        python3 /app/scripts/eval_accuracy.py --json "$EVAL_CONTAINER_DIR/$name" \
+        >"$out" 2>&1
+    # 全量输出 90 行，其中大部分是「这条过了」；只念失败的和统计
+    grep -vE '^✅ |^🛠 ' "$out" | sed 's/^/    /' || true
+
+    if ! docker exec "$SERVICE" test -s "$EVAL_CONTAINER_DIR/$name"; then
+        log "⚠️ 评测没跑出结果（超时或报错，看上面）；服务不受影响"
+        rm -f "$out"
+        return 0
+    fi
+    if ! docker cp "$SERVICE:$EVAL_CONTAINER_DIR/$name" "$EVAL_DIR/$name" >/dev/null 2>&1; then
+        log "⚠️ 结果拷不出来：$EVAL_CONTAINER_DIR/$name"
+        rm -f "$out"
+        return 0
+    fi
+
+    # 基线 = data/eval 里除了这份以外最新的一份（手跑的 server-*.json 也算）
+    prev=$(ls -1t "$EVAL_DIR"/*.json 2>/dev/null | grep -vF "/$name" | head -1)
+    if [ -z "$prev" ]; then
+        log "📊 第一份评测结果，留作基线：$EVAL_DIR/$name"
+        rm -f "$out"
+        return 0
+    fi
+
+    python3 "$REPO/scripts/eval_deploy.py" "$prev" "$EVAL_DIR/$name" >"$out" 2>&1
+    decision=$(tail -1 "$out")
+    case "$decision" in
+        KEEP|DROP)
+            sed '$d' "$out" | sed 's/^/    /'
+            ;;
+        *)
+            # 比不了（文件读不懂之类）：报错原文留给人看，结果文件不删
+            sed 's/^/    /' "$out"
+            ;;
+    esac
+    case "$decision" in
+        KEEP)
+            log "📊 和 $(basename "$prev") 比有变化，结果已留：$EVAL_DIR/$name"
+            ;;
+        DROP)
+            # 和上一份一模一样就不留：每次部署攒一个几乎相同的文件，反而看不出哪次真的不同
+            rm -f "$EVAL_DIR/$name"
+            docker exec "$SERVICE" rm -f "$EVAL_CONTAINER_DIR/$name" >/dev/null 2>&1 || true
+            log "📊 和 $(basename "$prev") 一致，不留新文件"
+            ;;
+        *)
+            log "⚠️ 和 $(basename "$prev") 比不了，结果已留：$EVAL_DIR/$name"
+            ;;
+    esac
+    rm -f "$out"
+    return 0
+}
+
 if [ "$needs_build" = "1" ]; then
     log "=== 重建镜像 ==="
     if ! docker compose build "$SERVICE" 2>&1 | tail -5 | sed 's/^/    /'; then
@@ -157,3 +241,6 @@ if health; then
 else
     rollback "健康检查 ${HEALTH_TIMEOUT}s 内没通过"
 fi
+
+# 评测是观测，不算部署步骤：它失败不影响这次部署的结果
+run_eval

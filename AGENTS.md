@@ -153,6 +153,17 @@ pytest tests -q
   `context_ok=True` 放行（回复内容和库状态照验，通过行会标「上下文作答」）。
   别把日期写死；「下周三」用脚本里的 `NEXT_WEEK_WED`（2026-11-26 修过一次：
   周四~周日会多算一周）。
+- **部署完自动跑一遍评测**（`scripts/deploy_server.sh` 的 `run_eval`）：容器里
+  `python3 /app/scripts/eval_accuracy.py --json /data/eval/deploy-<sha>-<时间>.json`，
+  再 `docker cp` 到仓库 `data/eval/`，和上一份比（`scripts/eval_deploy.py`，复用
+  `eval_compare`）。失败集和用例集都相同就**不留**新文件（`DROP`），有变化才留
+  （`KEEP`）；**只告警不回滚**——服务那时已经健康，为一次模型抖动把整套退回去不划算。
+  `--no-eval` / `EVAL_ENABLE=0` 跳过，`EVAL_TIMEOUT` 默认 900 秒。这是 2026-11-29
+  定下的：改工具描述/编排的回归 pytest 拦不住，当天就是它先抓到「取快递改到后天」
+  被多问了一句。
+  评测脚本自己在导入配置前把 `DIALOGUE_ENABLED` / `THINKING_LOG_ENABLED` 关掉
+  （`scripts/eval_accuracy.py` 开头）——43 句测试话进 `dialogue.db` 会被当晚的画像
+  提炼当成用户偏好，「我家在杭州」混进去就成真的了。新增用例不要指望它写正式库。
 - 生产数据在 Docker 命名卷里，备份用 `scripts/backup_docker.py`（容器里 sqlite 热备 →
   宿主机打包）；`scripts/backup.py --data-dir` 是它复用的底层，单独跑只备仓库 `data/`。
   恢复要求 `--yes`（会先停用该卷的容器），演练用临时卷，见 `docs/backup.md`。
@@ -629,5 +640,7 @@ git diff --check
 服务器部署用 `sudo /opt/opencode-my/scripts/deploy_server.sh`（服务器自己拉 GitHub →
 重建镜像 → 重建容器 → 健康检查，失败自动回滚）。别再手搓 `git bundle` + `scp`：
 漏掉 `--force-recreate` 的话镜像重建了容器还是旧的，跑的是老代码。
+健康检查通过后它**顺手跑一遍准确率评测**（约 4 分钟，`--no-eval` 跳过），结果和上一份
+一样就不留、有变化才存 `data/eval/`；评测失败只告警，不回滚已部署的服务。
 
 只在被明确要求时创建 commit。
