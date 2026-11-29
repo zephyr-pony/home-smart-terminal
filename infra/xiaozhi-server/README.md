@@ -101,6 +101,28 @@ docker compose up -d
 构建时 `apply_patch.py` 会重新核对锚点。失败信息会写清楚是哪个文件、哪个位置，
 照提示改 `apply_patch.py` 里的锚点即可，不要改成整份拷贝。
 
+重建时如果报 `Conflict. The container name "/xiaozhi-esp32-server" is already in use`
+（上一次 recreate 被打断，留下一个 `Created` 状态的半成品），先清掉再起：
+
+```bash
+docker ps -aq --filter name=xiaozhi-esp32-server | xargs -r docker rm -f
+docker compose up -d
+```
+
+清完别只看 `Built`：确认 8400/8403 在听、`/api/status` 的 `device_channels` 回到 1，
+设备是开机后 5~60 秒自己重连的（`keepalive.patch`）。
+
+**`up -d` 报 `Conflict` / `No such container`**（2026-11-29 踩到）：上一次重建留下的
+半成品容器占着 `container_name`，compose 起不来，服务是**停的**。先清掉再起：
+
+```bash
+docker ps -a --filter name=xiaozhi-esp32-server --format '{{.Names}}\t{{.Status}}'
+docker rm -f <状态是 Created 的那个>
+docker compose up -d
+```
+
+清完确认 8400/8403 在听、`device_channels` 回到 1，别只看 `Built` 就以为好了。
+
 ## Linux 上
 
 如果 xiaozhi-server 和小马在同一台机器：

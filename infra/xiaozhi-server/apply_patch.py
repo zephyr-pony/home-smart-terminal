@@ -97,6 +97,9 @@ def patch_idle_session():
     上游只有「无语音超时就挂断」这一条路；我们要的是常连：设备进待机后
     麦克风关掉、WebSocket 留着，提醒随时能推下来（D78）。待机由固件处理，
     这里只负责在真的安静下来时发一句 `{"type":"session","state":"idle"}`。
+
+    「已经发过待机指令」这个标记必须每轮重来，不能只在听到人声时清——
+    提醒是服务端主动开口的，没有人声（见文件末尾那条补丁）。
     """
     _replace_once(
         "core/handle/receiveAudioHandle.py",
@@ -122,12 +125,44 @@ def patch_idle_session():
         "        ):\n"
         "            conn.idle_sent = True\n"
         "            try:\n"
+        "                conn.logger.bind(tag=TAG).info(\n"
+        "                    \"会话转待机：安静 %d 秒\" % (no_voice_time / 1000)\n"
+        "                )\n"
         "                await conn.websocket.send(\n"
         "                    json.dumps({\"type\": \"session\", \"state\": \"idle\"})\n"
         "                )\n"
         "            except Exception:\n"
         "                pass\n",
         "无语音时下发待机指令",
+    )
+    # idle_sent 只在「听到人声」时清（上面第一条）。可提醒是服务端自己开口的，
+    # 全程没有人声，于是第一次待机之后这个标记永远是 True，之后的每一条提醒
+    # 念完都发不出待机指令，设备就一直停在「聆听中」，直到有人说话或者 24 小时
+    # 无语音超时（2026-11-29 查到）。一段话播完 = 设备马上要重新进聆听 = 新的一次
+    # 安静期，在这里把标记清掉。
+    _replace_once(
+        "core/handle/sendAudioHandle.py",
+        "    # TTS播放结束\n"
+        "    if state == \"stop\":\n",
+        "    # TTS播放结束\n"
+        "    if state == \"stop\":\n"
+        "        # 小马：本轮说完，设备接下来会重新进聆听，安静计时重新开始\n"
+        "        conn.idle_sent = False\n",
+        "说完一轮后清待机标记",
+    )
+    # 同一个标记还有第二个来源：设备自己重新进聆听（唤醒后没说话也算一次新的
+    # 安静期）。只清「说完一轮」会漏掉「喊了一声就走开」这种情况。
+    _replace_once(
+        "core/handle/textHandler/listenMessageHandler.py",
+        "        if msg_json[\"state\"] == \"start\":\n"
+        "            # 设备从播放模式切回录音模式,清除所有音频状态和缓冲区\n"
+        "            conn.reset_audio_states()\n",
+        "        if msg_json[\"state\"] == \"start\":\n"
+        "            # 设备从播放模式切回录音模式,清除所有音频状态和缓冲区\n"
+        "            conn.reset_audio_states()\n"
+        "            # 小马：新的聆听期间，待机指令要能再发一次\n"
+        "            conn.idle_sent = False\n",
+        "设备重新进聆听时清待机标记",
     )
 
 

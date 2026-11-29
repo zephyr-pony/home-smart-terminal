@@ -99,6 +99,26 @@ reminders:
   device_id: <可选：只推给这台设备>
 ```
 
+## 播完之后回待机（D78）
+
+设备说完一条提醒不该一直停在「聆听中」等指令：麦克风开着、状态卡住，没人应就一直是这个
+样子。回待机靠服务端在**真的安静下来**时发一句 `{"type":"session","state":"idle"}`，
+固件收到后只回待机、不关连接（`infra/device-firmware/keepalive.patch`），提醒随时还能推。
+
+| 配置 | 值 | 作用 |
+|---|---|---|
+| `idle_after_voice_time` | 15 秒 | 安静这么久就发待机指令 |
+| `close_connection_no_voice_time` | 86400 秒 | 兜底：一整天没人说话才结束会话 |
+
+`idle_after_voice_time` 由 `infra/xiaozhi-server/apply_patch.py` 的 `patch_idle_session` 打进去。
+
+**踩过的坑（2026-11-29 真机确认）**：这个「已经发过待机指令」的标记 `idle_sent` 原来
+只在**听到人声**时清。可提醒是服务端自己开口的，全程没有人声——于是第一次待机之后，
+后面每一条提醒念完都不再发待机指令，设备就一直停在「聆听中」（屏上显示等指令），只能等
+有人说话，或者等 24 小时无语音超时。修法：把清标记放到「一段话播完」（`tts stop`）和
+「设备重新进聆听」（`listen start`）两处，别只挂在 VAD 上。日志里能看到
+`会话转待机：安静 N 秒`。
+
 ## 验收（没有 ESP32 也能做）
 
 小智的数字人测试页本身就是一个设备连接（带 `device-id` 的 WebSocket），可以直接收 `tts`。
