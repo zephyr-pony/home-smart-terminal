@@ -161,3 +161,112 @@ def test_item_merge_records_audit_status():
 
     statuses = [p.get("status") for p in store.list_proposals()]
     assert "merged" in statuses
+
+
+# ---------- 任务同名合并（D91 之后补的）----------
+
+def make_task_service():
+    store = AgentStore(":memory:")
+    service = ProposalService(
+        store, Memory(":memory:"), Items(":memory:"), Tasks(":memory:"), Facts(":memory:")
+    )
+    return service, store
+
+
+def test_task_add_moves_open_same_title_instead_of_duplicating():
+    """「交电费」说过两次：把还没办完的那条改期，不要在看板上堆成两行。"""
+    service, store = make_task_service()
+    first = service.tasks.add("交电费", "2026-11-26", "bill")
+
+    message = service.add_task("交电费", "2026-11-29", "bill")
+
+    rows = service.tasks.list_all()
+    assert len(rows) == 1
+    assert rows[0]["id"] == first["id"]
+    assert rows[0]["due_at"].startswith("2026-11-29")
+    assert rows[0]["status"] == "pending"
+    assert "改到" in message and "没有新建重复任务" in message
+    assert [p["status"] for p in store.list_proposals()][0] == "merged"
+
+
+def test_task_add_same_title_keeps_clock_and_clears_reminded():
+    """改期保留原时刻，并且清掉 reminded_at——否则 24 小时冷却会挡掉新时间。"""
+    service, _ = make_task_service()
+    task = service.tasks.add("交电费", "2026-11-26T15:00:00", "bill")
+    service.tasks.conn.execute(
+        "UPDATE tasks SET status='reminded', reminded_at='2026-11-28T11:14:45' WHERE id=?",
+        (task["id"],),
+    )
+    service.tasks.conn.commit()
+
+    service.add_task("交电费", "2026-11-29", "bill")
+
+    row = service.tasks.get(task["id"])
+    assert row["due_at"] == "2026-11-29T15:00:00"
+    assert row["status"] == "pending"
+    assert row["reminded_at"] is None
+
+
+def test_task_add_same_title_without_date_does_not_create_second():
+    service, _ = make_task_service()
+    first = service.tasks.add("交电费", "2026-11-26", "bill")
+
+    message = service.add_task("交电费", None, "bill")
+
+    rows = service.tasks.list_all()
+    assert len(rows) == 1
+    assert rows[0]["due_at"] == first["due_at"]
+    assert "没有重复记" in message
+
+
+def test_task_add_same_title_same_date_is_noop():
+    service, _ = make_task_service()
+    first = service.tasks.add("交电费", "2026-11-29", "bill")
+
+    message = service.add_task("交电费", "2026-11-29", "bill")
+
+    rows = service.tasks.list_all()
+    assert len(rows) == 1
+    assert rows[0]["due_at"] == first["due_at"]
+    assert "没有重复记" in message
+
+
+def test_task_add_same_title_updates_mode():
+    """原来那条是软提醒，这次说准点，就该按准点提醒。"""
+    service, _ = make_task_service()
+    task = service.tasks.add("交电费", "2026-11-26", "bill", mode="soft")
+
+    service.add_task("交电费", "2026-11-29", "bill", mode="timely")
+
+    assert service.tasks.get(task["id"])["mode"] == "timely"
+
+
+def test_task_add_after_done_creates_new_row():
+    """办完的那条是上一次，不该被这次改期。"""
+    service, _ = make_task_service()
+    old = service.tasks.add("交电费", "2026-11-26", "bill")
+    service.tasks.complete(old["id"])
+
+    service.add_task("交电费", "2026-11-29", "bill")
+
+    rows = service.tasks.list_all()
+    assert len(rows) == 2
+    assert service.tasks.get(old["id"])["status"] == "done"
+
+
+def test_task_add_recurring_does_not_merge():
+    """周期任务说的是「以后每天/每周」，不能把一次性那条改掉。"""
+    service, _ = make_task_service()
+    service.tasks.add("交电费", "2026-11-26", "bill")
+
+    service.add_task("交电费", "2026-11-29", "bill", recur="monthly")
+
+    assert len(service.tasks.list_all()) == 2
+
+
+def test_task_add_different_titles_stay_separate():
+    service, _ = make_task_service()
+    service.tasks.add("交电费", "2026-11-26", "bill")
+    service.add_task("交水费", "2026-11-29", "bill")
+
+    assert len(service.tasks.list_all()) == 2

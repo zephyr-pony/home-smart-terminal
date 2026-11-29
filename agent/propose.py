@@ -7,6 +7,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
+from agent import wording
 from config import PROPOSAL_DEDUPE_SECONDS
 
 
@@ -117,6 +118,15 @@ class ProposalService:
             self._record("task_add", payload, "duplicate", "重复提案，未写入", key)
             return "已存在相同任务，未重复创建"
 
+        # 同一件事又说一次：库里有同名、还没办完的一次性任务时，改那条而不是再记一条。
+        # 不然「交电费」这类隔几天就说一次的事，看板上会堆成两行、提醒两遍（物品那边
+        # 也是同名合并，这里对齐）。周期任务、已办完的都不合并——那是下一次。
+        existing = self._open_same_task(title, payload["recur"])
+        if existing is not None:
+            merged = self._reschedule_task(existing, due_at, payload)
+            if merged:
+                return merged
+
         try:
             task = self.tasks.add(
                 title, due_at, type, recur=payload["recur"], mode=payload["mode"],
@@ -130,6 +140,75 @@ class ProposalService:
             f"时间 {task['due_at'] or '未定'}"
         )
         self._record("task_add", payload, "committed", message, key)
+        return message
+
+    @staticmethod
+    def _task_name_key(title):
+        """比名字时忽略空格和大小写：语音识别出来的「交 电费」也是同一件事。"""
+        return "".join(str(title or "").split()).casefold()
+
+    def _open_same_task(self, title, recur):
+        """同名的、还没办完的一次性任务；没有就返回 None。"""
+        if recur or self.tasks is None:
+            return None
+        want = self._task_name_key(title)
+        if not want:
+            return None
+        try:
+            rows = self.tasks.list_all()
+        except Exception:
+            return None
+        for task in rows:
+            if task.get("status") not in ("pending", "reminded"):
+                continue
+            if task.get("recur"):
+                continue
+            # 只合并没挂实体的（`task_add` 也不带实体）；挂着爸妈家之类的不动
+            if task.get("entity_id"):
+                continue
+            if self._task_name_key(task.get("title")) == want:
+                return task
+        return None
+
+    def _reschedule_task(self, existing, due_at, payload):
+        """把那条还没办完的同名任务改到新时间；改不了返回空串，让调用方退回新建。"""
+        name = existing.get("title", "")
+        old_due = existing.get("due_at")
+        old_text = wording.speak_datetime(old_due) or "时间未定"
+
+        if not due_at:
+            message = "已有一条没办完的「%s」（%s），这次没说新时间，没有重复记" % (
+                name, old_text,
+            )
+            self._record("task_add", payload, "duplicate", message)
+            return message
+
+        try:
+            updated = self.tasks.postpone(existing["id"], due_at=due_at)
+        except ValueError as exc:
+            self._record("task_add", payload, "rejected", str(exc))
+            return "无法改期：%s" % exc
+        if updated is None:
+            return ""  # 那一瞬间被办掉/取消了，退回普通新建
+
+        new_text = wording.speak_datetime(updated.get("due_at")) or "时间未定"
+        if updated.get("due_at") == old_due:
+            message = "已经有一条「%s」就在 %s，没有重复记" % (name, old_text)
+            self._record("task_add", payload, "duplicate", message)
+            return message
+
+        # 提醒方式跟着这次说的走（原来软、这次说准点，就该准点）
+        mode = payload.get("mode")
+        if mode and mode != updated.get("mode"):
+            try:
+                self.tasks.update(existing["id"], mode=mode)
+            except ValueError:
+                pass  # 模型给了个不认识的 mode，保持原样，别整次调用失败
+
+        message = "已把原来那条「%s」（%s）改到 %s，没有新建重复任务" % (
+            name, old_text, new_text,
+        )
+        self._record("task_add", payload, "merged", message)
         return message
 
     def store_fact(self, subject, predicate, value, source=None):
