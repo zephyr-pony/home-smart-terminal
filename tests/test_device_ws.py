@@ -5,6 +5,7 @@
 import asyncio
 import json
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -462,6 +463,63 @@ def test_realtime_mode_without_vad_falls_back_to_a_time_slice(monkeypatch):
         events = _events_until_tts_stop(ws)
 
     assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
+
+
+def test_audio_during_our_own_playback_never_becomes_the_next_turn(monkeypatch):
+    """realtime 下设备在播报时照样上行（而且整轮只发过一次 start）。那些帧是我们
+    自己播出来的回声，不能攒成下一句——真机上表现为连着答了三遍「。」。"""
+    fake = SlowAssistant()
+    _configure(monkeypatch, stub="今天天气怎么样", assistant=fake)
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    endpointer = _FakeEndpointer(frames=1)
+    monkeypatch.setattr(server, "_new_endpointer", lambda: endpointer)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        ws.send_bytes(b"\x00" * 40)  # 收尾 → 这一轮开始（卡在 assistant 里）
+        time.sleep(0.2)
+        for _ in range(4):
+            ws.send_bytes(b"\x00" * 40)  # 播报期间的上行：必须丢掉
+        fake.release.set()
+        _events_until_tts_stop(ws)
+
+    assert len(fake.calls) == 1
+    # 一轮结束后收尾判断要归零，否则下一帧立刻又判「说完了」
+    assert endpointer.resets >= 1
+
+
+def test_punctuation_only_recognition_is_not_a_question(monkeypatch):
+    """ASR 从噪声里挤出个「。」：不能拿去问模型，回一句没听清就够了。"""
+    fake = _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server.device_asr, "available", lambda: True)
+    monkeypatch.setattr(server, "_device_transcribe", lambda frames: "。")
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "没听清" in spoken
+    assert fake.calls == []
+
+
+def test_only_real_characters_count_as_heard_text():
+    assert device_ws_module._has_content("今天天气怎么样")
+    assert device_ws_module._has_content("PM2.5 是多少")
+    assert not device_ws_module._has_content("。")
+    assert not device_ws_module._has_content("，。？！ …")
+    assert not device_ws_module._has_content("   ")
 
 
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):

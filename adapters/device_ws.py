@@ -82,6 +82,14 @@ def ota_payload(ws_url, token, device_version="", timezone_offset=480,
     }
 
 
+def _has_content(text):
+    """有没有能当话听的字：中文或字母数字（标点、空白不算）。"""
+    for char in str(text or ""):
+        if char.isalnum() or "\u4e00" <= char <= "\u9fff":
+            return True
+    return False
+
+
 def split_sentences(text, max_chars=MAX_SENTENCE_CHARS):
     """把回复拆成可以一句一句念的片段（逐句下发，首句不用等整段合成完）。"""
     sentences = []
@@ -274,6 +282,10 @@ class DeviceSession:
         realtime 模式：设备一直上行，靠 VAD 判「说完了」，且**不能**每帧都重置
         待机计时——那样麦克风会永远开着。只有真有人说话才重置。
         """
+        # 我们正在播报：realtime 下设备照样上行，但这些是扬声器的回声（AEC 之后
+        # 的残留），不是用户的话。收进来会把「我们自己的声音」当成下一句。
+        if self._turn is not None and not self._turn.done():
+            return
         self._remember_audio(chunk)
         if not self._realtime or self._endpointer is None:
             if not self._realtime:
@@ -281,10 +293,8 @@ class DeviceSession:
             else:
                 # 没有 VAD 时的兜底：攒够一段就先识别，总比一直不说话强
                 self._fallback_ms += FRAME_MS
-                if self._fallback_ms >= REALTIME_FALLBACK_MS and self._turn is None:
+                if self._fallback_ms >= REALTIME_FALLBACK_MS:
                     self._start_turn()
-            return
-        if self._turn is not None and not self._turn.done():
             return
         try:
             done = self._endpointer.feed(chunk)
@@ -413,7 +423,21 @@ class DeviceSession:
             self._ack_task.cancel()
         self._turn = asyncio.create_task(self._run_turn())
         # 这一轮结束后重新开始计时：用户不再说话就回待机
-        self._turn.add_done_callback(lambda _task: self._touch())
+        self._turn.add_done_callback(self._after_turn)
+
+    def _after_turn(self, _task):
+        """一轮结束：把这一轮的音频和收尾判断都清掉。
+
+        realtime 下设备在播报期间照样上行（它只在最开始发一次 `start`，之后回聆听
+        不会再发），这些帧是我们自己播出来的回声。不清掉，下一轮会把它们当成
+        用户的话再说一遍（真机上表现为连着答三遍「。」）。
+        """
+        self._frames = []
+        self._dropped_frames = 0
+        self._fallback_ms = 0
+        if self._endpointer is not None:
+            self._endpointer.reset()
+        self._touch()
 
     async def _cancel_turn(self):
         turn, self._turn = self._turn, None
@@ -438,6 +462,9 @@ class DeviceSession:
                 self.log.warning("识别失败：%s", exc)
                 text = ""
         text = str(text or "").strip()
+        if text and not _has_content(text):
+            # 只有标点（「。」这种）：ASR 从噪声里挤出来的，别当成一句话去问模型
+            text = ""
 
         if not text:
             # 没有识别能力就不假装听懂；真听到了但没听清，就说一句
