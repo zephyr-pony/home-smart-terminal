@@ -5,10 +5,29 @@
 """
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta
 
 from agent import wording
+from agent.dates import parse_date_text
 from config import PROPOSAL_DEDUPE_SECONDS
+from domain.store import normalize_text
+
+# 这些话是在说「已经办完了/别提醒了」，不是要改时间
+_DONE_WORDS = ("交了", "付了", "缴了", "办好了", "搞定了", "不用了", "取消", "删掉")
+# 标题里的括号/分隔：拆成段来比对，避免「交电费（自己家）」认不出「交电费」
+_TITLE_SPLIT_RE = re.compile(r"[（）()【】\[\]、，,；;/\s]+")
+
+
+def _title_segments(title):
+    parts = [normalize_text(part) for part in _TITLE_SPLIT_RE.split(str(title or ""))]
+    return [part for part in parts if len(part) >= 2]
+
+
+def _title_bare(title):
+    """去掉括号里的限定，只留主干：「交电费（自己家）」→ 交电费。"""
+    head = re.split(r"[（(【\[]", str(title or ""), 1)[0]
+    return normalize_text(head)
 
 
 def _effective_due(due_at, old_due):
@@ -195,6 +214,67 @@ class ProposalService:
                 "mode": str(mode or "").strip() or "timely",
             },
         }
+
+    def reschedule_conflict_for_text(self, text, today=None):
+        """用户这句话本身就在给某条没办完的任务换时间：返回要确认的内容。
+
+        为什么在调模型之前判断：模型有时不调 `task_add`、自己先反问一句
+        「改原来那条还是另记一条」，等用户答「改那条」时它既拿不到 id 也
+        凑不出日期（真机上 `task_update` 空参数、`task_add` 被标题护栏拦下，
+        2026-11-29）。这里的判据是确定性的：句子里出现了某个没办完任务的名字，
+        又出现了一个能解析的日期，且和原到期时间不同。
+        """
+        if self.tasks is None or not text:
+            return None
+        normalized = normalize_text(text)
+        if not normalized:
+            return None
+        if any(word in normalized for word in _DONE_WORDS):
+            return None
+        parsed = parse_date_text(text, today)
+        if not parsed or not parsed.get("date"):
+            return None
+        task = self._open_task_in_text(normalized)
+        if task is None:
+            return None
+        due_at = parsed["date"]
+        if parsed.get("time"):
+            due_at = "%sT%s" % (due_at, parsed["time"])
+        return self.task_reschedule_conflict(
+            task.get("title"), due_at, "", task.get("type"), task.get("mode"),
+        )
+
+    def _open_task_in_text(self, normalized_text):
+        """句子里提到了哪条没办完的一次性任务。
+
+        标题按括号/标点拆段（「交电费（自己家）」→ 交电费 / 自己家）：
+        - 每一段都在句子里 → 强命中（说了「自己家」就知道是那一笔）
+        - 只有主干在句子里 → 弱命中（只说「交电费」）
+        强命中优先；同一档并列就算没认出来，交给模型——两笔同名不同家时，
+        替用户挑一条比多问一句糟。
+        """
+        try:
+            rows = self.tasks.list_all()
+        except Exception:
+            return None
+        matches = []
+        for task in rows:
+            if task.get("status") not in ("pending", "reminded"):
+                continue
+            if task.get("recur") or task.get("entity_id"):
+                continue
+            segments = _title_segments(task.get("title"))
+            if segments and all(s in normalized_text for s in segments):
+                matches.append((2, sum(len(s) for s in segments), task))
+                continue
+            bare = _title_bare(task.get("title"))
+            if len(bare) >= 2 and bare in normalized_text:
+                matches.append((1, len(bare), task))
+        if not matches:
+            return None
+        best_score = max((kind, length) for kind, length, _task in matches)
+        best = [task for kind, length, task in matches if (kind, length) == best_score]
+        return best[0] if len(best) == 1 else None
 
     def _open_same_task(self, title, recur):
         """同名的、还没办完的一次性任务；没有就返回 None。"""

@@ -301,6 +301,50 @@ def test_task_conflict_ignores_recurring_task():
     assert service.task_reschedule_conflict("交电费", "2026-11-29") is None
 
 
+def test_conflict_for_text_matches_task_name_and_date():
+    """用户在句子里直接改某条没办完的任务：调模型之前就认出来（D94）。"""
+    service, _ = make_task_service()
+    task = service.tasks.add("交电费", "2026-11-26T15:00:00", "bill")
+
+    conflict = service.reschedule_conflict_for_text(
+        "大后天提醒我交电费", today=date(2026, 11, 29)
+    )
+
+    assert conflict is not None
+    assert conflict["task_id"] == task["id"]
+    assert conflict["due_at"] == "2026-12-02T15:00:00"
+
+
+def test_conflict_for_text_ignores_completion_and_missing_date():
+    service, _ = make_task_service()
+    service.tasks.add("交电费", "2026-11-26", "bill")
+
+    assert service.reschedule_conflict_for_text("交电费交了", today=date(2026, 11, 29)) is None
+    assert service.reschedule_conflict_for_text("交电费的提醒", today=date(2026, 11, 29)) is None
+
+
+def test_conflict_for_text_matches_task_with_property_suffix():
+    """标题是「交电费（自己家）」时，说「交电费」也要认出来（真机里就是这么存的）。"""
+    service, _ = make_task_service()
+    task = service.tasks.add("交电费（自己家）", "2026-11-26", "bill")
+
+    conflict = service.reschedule_conflict_for_text(
+        "大后天提醒我交电费", today=date(2026, 11, 29)
+    )
+
+    assert conflict is not None
+    assert conflict["task_id"] == task["id"]
+
+
+def test_conflict_for_text_ignores_unrelated_tasks():
+    service, _ = make_task_service()
+    service.tasks.add("交电费", "2026-11-26", "bill")
+
+    assert service.reschedule_conflict_for_text(
+        "明天提醒我取快递", today=date(2026, 11, 29)
+    ) is None
+
+
 def test_task_add_different_titles_stay_separate():
     service, _ = make_task_service()
     service.tasks.add("交电费", "2026-11-26", "bill")

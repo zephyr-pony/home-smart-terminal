@@ -64,6 +64,17 @@ def make_assistant():
     return assistant, task
 
 
+def test_conflict_is_handled_before_the_model():
+    """先问一句是代码做的，不指望模型自己想起来（它反问完就接不上，2026-11-29）。"""
+    assistant, _task = make_assistant()
+    pending_before = len(assistant.llm.responses)
+
+    result = assistant.process_text("后天提醒我交电费", client_id="c1")
+
+    assert result["type"] == "confirm"
+    assert len(assistant.llm.responses) == pending_before   # 模型一次都没调
+
+
 def test_same_title_new_date_asks_before_changing():
     assistant, task = make_assistant()
 

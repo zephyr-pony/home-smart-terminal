@@ -422,6 +422,20 @@ class Assistant:
             if kind == "resolved":
                 text = clarification.get("text", text)
 
+        # 句子本身就在给某条没办完的任务换时间：先问一句再动（D94）。
+        # 放在调模型之前——模型有时会自己反问「改还是另记」，再跟着的回答它
+        # 既拿不到任务 id、标题也过不了护栏（2026-11-29 真机踩到）。
+        conflict = self.proposals.reschedule_conflict_for_text(text)
+        if conflict is not None:
+            question = wording.reschedule_question(conflict)
+            pending = self.confirmations.request(
+                conversation_id, "task_reschedule", conflict, question, text
+            )
+            self._record_turn(client_id, text, question)
+            return self._result(
+                "confirm", question, "confirm", "ask", pending_action=pending
+            )
+
         # 2) agent loop：LLM 自主决策调工具 → 基于结果回答（带该客户端的最近对话上下文）
         try:
             rtype, answer, extras = self._agent_loop(
