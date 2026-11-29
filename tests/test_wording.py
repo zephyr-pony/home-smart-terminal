@@ -29,6 +29,8 @@ def test_speak_datetime_appends_clock():
 
 def test_speak_datetime_without_time_is_just_a_date():
     assert wording.speak_datetime(_day(1)) == "明天"
+    # 日期型任务在库里带 T00:00:00：念「那天」，不是「凌晨0点」
+    assert wording.speak_datetime("2026-12-02T00:00:00") == "12月2日（周三）"
 
 
 def test_speak_date_returns_input_when_unparsable():

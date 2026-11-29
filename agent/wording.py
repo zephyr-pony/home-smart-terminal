@@ -96,6 +96,12 @@ def speak_datetime(value, today=None):
     raw = text.split("T", 1)[1]
     head, _, rest = raw.partition(":")
     minute = rest.split(":", 1)[0] if rest else "0"
+    # 日期型 due_at 在库里也带 T00:00:00：那是「那天」，不是「凌晨0点」
+    try:
+        if int(head) == 0 and int(minute or 0) == 0:
+            return day_part
+    except (TypeError, ValueError):
+        pass
     clock = speak_clock(head, minute)
     return (day_part + clock) if clock else day_part
 
