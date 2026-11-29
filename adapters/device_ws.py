@@ -30,9 +30,13 @@ FRAME_MS = 60
 MAX_SENTENCE_CHARS = 60
 # 最多缓存 30 秒上行音频：麦克风卡住时别把内存吃光
 MAX_AUDIO_FRAMES = 30 * 1000 // FRAME_MS
-# 同时预合成几句话：edge-tts 一句 2–3 秒，并行才不至于句间空等。
-# 别开太大——对端是第三方服务，2–3 路并发一般就到顶了。
-AUDIO_PREFETCH = 3
+# 同时预合成几句话：一句 edge-tts 1–3 秒，最多只要「下一句」提前开跑。
+# 别开大——2026-11-29 实测 4 路并发时偶发单句 12 秒的长尾，反而拖慢整轮；
+# 深预合成对体感没有帮助（设备还在念上一句）。
+AUDIO_PREFETCH = 2
+# 单句合成上限：edge-tts 偶发挂住，超过这个时间就放弃这句的音频（字幕照发），
+# 不能让一轮对话永远卡住。
+AUDIO_TIMEOUT_SECONDS = 15
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -286,12 +290,12 @@ class DeviceSession:
             for sentence in sentences:
                 tasks.append(asyncio.ensure_future(self._render(sentence)))
             for sentence, task in zip(sentences, tasks):
-                packets = await task
+                # 字幕先出（和上游一致），音频随后就到；预合成保证几乎不用等
                 await self._send({
                     "type": "tts", "state": "sentence_start", "text": sentence,
                     "session_id": self.session_id,
                 })
-                for packet in packets or ():
+                for packet in await self._await_audio(task):
                     await self.websocket.send_bytes(packet)
         finally:
             for task in tasks:
@@ -300,6 +304,20 @@ class DeviceSession:
         await self._send({
             "type": "tts", "state": "stop", "session_id": self.session_id,
         })
+
+    async def _await_audio(self, task):
+        """等这一句的包；超时/失败都退化成「只发字幕」，不拖住整轮。"""
+        try:
+            return await asyncio.wait_for(task, AUDIO_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            task.cancel()
+            self.log.warning("合成超时（%ds），这句只发字幕", AUDIO_TIMEOUT_SECONDS)
+            return []
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.log.warning("出声失败（只发字幕）：%s", exc)
+            return []
 
     async def _render(self, sentence):
         """合成一句话的 Opus 包（只合成，不下发）→ 让下一句能提前开工。
