@@ -25,6 +25,19 @@
 
 set -uo pipefail
 
+# 这个脚本会在运行中被自己 `git merge` 换掉，而 bash 是按字节偏移边读边执行的：
+# 文件一换，它就从错位的地方接着读（2026-11-29 实测：健康检查打印完直接退出，
+# 连返回码都是 0，后半段的评测一声不响没了）。所以先拷贝一份自己再执行——
+# 副本不会变，仓库里那份照旧跟着新提交走。
+if [ -z "${XIAOMA_DEPLOY_RUNNING:-}" ]; then
+    running=${TMPDIR:-/tmp}/xiaoma-deploy-running.sh
+    if ! cp "$0" "$running"; then
+        echo "拷不出自己的副本：$running（临时目录不能写？）" >&2
+        exit 1
+    fi
+    XIAOMA_DEPLOY_RUNNING=1 exec bash "$running" "$@"
+fi
+
 REPO=${REPO:-/opt/opencode-my}
 BRANCH=${BRANCH:-master}
 REMOTE_URL=${REMOTE_URL:-https://github.com/zephyr-pony/home-smart-terminal.git}

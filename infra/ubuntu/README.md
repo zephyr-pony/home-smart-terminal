@@ -386,6 +386,10 @@ sudo xiaoma-deploy          # 平时用这个
 细节在 `scripts/deploy_server.sh` 的 `run_eval`，对比逻辑是 `scripts/eval_deploy.py`
 （复用 `scripts/eval_compare.py`）。
 
+脚本启动时会先把**自己**拷到 `/tmp/xiaoma-deploy-running.sh` 再执行：它会在运行中
+被自己 `git merge` 换掉，而 bash 是边读边按字节偏移执行的，文件一变就从错位的地方
+接着读（2026-11-29 踩到：健康检查打印完直接退出，返回码还是 0，评测一声不响没跑）。
+
 实测（Gen10 Plus，四个容器在跑）：**有代码更新的一次部署 17 秒**（镜像层已缓存），
 之后评测 4 分钟；无更新时 2 秒（只 fetch 比对，不动容器）。`flock` 锁在
 `/run/lock/xiaoma-deploy.lock`，同一时间只有一个部署在跑（评测期间也算占用）；
