@@ -784,17 +784,29 @@ async def _send_push(text, event, title=None):
 
 
 async def _notify(text, event):
-    """按「设备 → 网页 → Web Push」投递，同一提醒只走一条通道。
+    """多端投递：设备、网页、Web Push 各发一条（D91）。
 
-    设备在线优先：客厅是最自然的落点，而且设备自己会念，不需要我们再合成 mp3。
+    设备常连不代表人在家——它在客厅等着，你人在外面。以前「同一提醒只走一条」，
+    设备在线就把网页和手机都挡掉了，结果是提醒只念给空屋子听（2026-11-29 定改）。
+    三个出口各自按「这一端能不能听」降级：
+
+    - 设备在就让它自己念，设备有自己的 TTS，不需要我们合成 mp3；
+    - 网页同时拿到这条（看板浮一条、聊天里留一条），但**设备已经念了这一轮就不给
+      mp3**，免得同一句话在客厅响两遍；设备不在线时网页接过出声这活，和以前一致；
+    - 手机推给所有有效订阅，不看设备在不在。
+
+    「同一条提醒只发一次」的去重仍由 `claim_due_reminders` 的 `reminded_at` 负责，
+    多端只改变「发给几个出口」，不会变成每轮都弹。
     """
     print("🔔 提醒：%s" % text, flush=True)
-    if _device_subscribers:
+    spoke_on_device = bool(_device_subscribers)
+    if spoke_on_device:
         await _broadcast(dict(event, reply=text), _device_subscribers)
-        return
     if _subscribers:
-        await _broadcast(dict(event, reply=text, audio=await _synthesize(text)))
-        return
+        payload = dict(event, reply=text)
+        if not spoke_on_device:
+            payload["audio"] = await _synthesize(text)
+        await _broadcast(payload, _subscribers)
     await _send_push(text, event)
 
 
@@ -2584,7 +2596,7 @@ async def api_events(role: str = "browser", _auth=Depends(require_api_token)):
     前端用 fetch 流式读取（EventSource 无法携带 Authorization 头）。
     每个连接一个队列，提醒循环通过 _broadcast 投递。
 
-    role=device 是给小智服务端的提醒桥接器用的：投递优先级最高，
+    role=device 是给小智服务端的提醒桥接器用的：和其他两端同时收到（D91），
     事件里不带 mp3（设备用自己的 TTS 念）。其余情况都按网页处理。
     """
     if role not in ("browser", "device"):

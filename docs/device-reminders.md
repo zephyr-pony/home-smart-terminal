@@ -8,12 +8,12 @@
 
 - 不改固件，不重写语音链路
 - 只 fork `xiaozhi-server`，在它「说话」的既有入口上开一个口子
-- 同一提醒只走一条通道：**设备在线 → 网页在线 → Web Push**
+- 同一条提醒**同时投到三个出口**：设备念、网页显示、Web Push（D91）
 - 不做：设备定向选择（多台同时响）、送达确认（ack）、离线补投
 
 ## 进度（2026-11-23）
 
-- [x] **小马侧设备通道**：`/api/events?role=device`、优先级 设备 → 网页 → push、
+- [x] **小马侧设备通道**：`/api/events?role=device`、三端同时投递（D91）、
       设备事件不带 mp3、`/api/status` 暴露 `device_channels`。真实服务验过 1 → 0
 - [x] **小智侧补丁**：`infra/xiaozhi-server/`（桥接模块 + 构建时锚点替换 + Dockerfile）。
       已构建镜像并跑在 `D:\xiaozhi-server`，日志出现 `🔔 小马提醒桥启动`
@@ -32,19 +32,27 @@
        │                                                     ├─ 选一台空闲连接
        │                                                     └─ speak_txt(conn, 文本)
        │                                                          └─ tts/start + Opus + tts/stop ──▶ 设备
-       ├─ 有网页订阅？ ──▶ 现有 SSE（带 mp3）
-       └─ 都没有 ──▶ Web Push
+       ├─ 有网页订阅？ ──▶ 现有 SSE（设备在念时**不带 mp3**，只显示）
+       └─ 有 push 订阅？ ──▶ Web Push（不看设备在不在）
 ```
+
+三个出口是**同时发**的，不再「只走一条」（D91，2026-11-29 改）。原因是设备常连：
+它在线只说明**连接**在，不说明人在家。原来设备一在线就把网页和手机挡掉，等于出门在外
+收不到任何提醒，只念给空屋子听。
+
+出声这件事只交给一端：设备在念，网页就只显示不出声（同一句话在客厅响两遍很怪）；
+设备不在线时网页接过 mp3，和以前一致。手机推送照发，不看设备状态。
+「同一条提醒只发一次」仍由 `claim_due_reminders` 的 `reminded_at` 保证，多端只改条数。
 
 ## 小马侧改动清单
 
 | 文件 | 改动 |
 |---|---|
 | `server.py` | `_device_subscribers` 集合；`/api/events` 增加 `role=device` 参数，加入设备集合 |
-| `server.py` | `_notify` 按「设备 → 网页 → push」顺序投递；设备事件**不合成 mp3**（设备自己 TTS） |
+| `server.py` | `_notify` 三端同时投递（D91）；设备在念时网页那条不带 mp3（设备自己 TTS） |
 | `server.py` | `_has_receivers` 把设备订阅算作在线，否则提醒循环不会领取 |
 | `server.py` | `/api/status` 增加 `device_channels` 数量，便于排障 |
-| `tests/test_server.py` | 设备在线时只投设备；设备断开后回落到网页 / push；`role=device` 的事件没有 `audio` 字段 |
+| `tests/test_server.py` | 三端同时收到；设备在念时网页那条没有 `audio`；设备断开后网页自己出声；`role=device` 的事件没有 `audio` 字段 |
 
 接口契约（复用现有 SSE）：
 
@@ -127,8 +135,8 @@ reminders:
 2. 注册表应有 1 台设备；`/api/status` 的 `device_channels` 为 1
 3. 造一条今天到期的物品（`POST /api/chat`：`牛奶今天过期`）
 4. 等一个提醒周期（默认 60s）：设备念出「提醒：牛奶今天到期」
-5. 同时检查：网页没收到这条、手机没收到 push、`reminded_at` 已写
-6. 关掉测试页，再造一条：应回落到网页 SSE（页面在线）或 push
+5. 同时检查：**网页也收到这条**（只是不带 mp3）、**手机也收到 push**、`reminded_at` 已写（D91）
+6. 关掉测试页，再造一条：设备照念，网页那条此时应该**带 mp3**（没人替它出声了）
 
 ## 已知风险
 

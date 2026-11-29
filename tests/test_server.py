@@ -802,8 +802,8 @@ def test_soft_reminder_facts_say_its_a_make_up_line():
     ).count("软提醒") == 0
 
 
-def test_scan_prefers_sse_over_push(monkeypatch, tmp_path):
-    """有页面在线时只走 SSE，不再发系统通知。"""
+def test_scan_sends_to_page_and_push_at_once(monkeypatch, tmp_path):
+    """页面在线也照样推手机：设备常连时只走一条，等于没人收得到（D91）。"""
     import asyncio
 
     task = {"id": 2, "title": "交电费", "days_left": 0}
@@ -812,7 +812,7 @@ def test_scan_prefers_sse_over_push(monkeypatch, tmp_path):
     store = make_push_env(monkeypatch, tmp_path, sender)
     store.save("https://push.example.com/a", "k", "a")
     monkeypatch.setattr(server, "assistant", assistant)
-    monkeypatch.setattr(server, "_synthesize", _fake_synthesize)
+    monkeypatch.setattr(server, "_synthesize", _fake_synthesize_audio)
 
     async def run_once():
         queue = asyncio.Queue(maxsize=5)   # 必须在当前事件循环里建
@@ -823,14 +823,17 @@ def test_scan_prefers_sse_over_push(monkeypatch, tmp_path):
 
     delivered, queue = asyncio.run(run_once())
     assert delivered == 1
-    assert sender.sent == []
     assert queue.qsize() == 1
-    payload = queue.get_nowait()
-    assert "交电费" in payload
+    payload = json.loads(queue.get_nowait())
+    assert "交电费" in payload["reply"]
+    # 设备不在线，网页接过出声这一端
+    assert payload["audio"] == "bXNwMw=="
+    assert len(sender.sent) == 1
+    assert sender.sent[0][1]["body"].startswith("提醒：交电费")
 
 
-def test_scan_prefers_device_over_page_and_push(monkeypatch, tmp_path):
-    """设备在线时只投设备：不合成 mp3、网页不弹、手机不推。"""
+def test_scan_sends_to_device_page_and_push_without_duplicate_audio(monkeypatch, tmp_path):
+    """三端同时：设备念、网页只显示、手机照推；网页不再合成 mp3（D91）。"""
     import asyncio
 
     item = {"id": 7, "name": "牛奶", "days_left": 0}
@@ -841,7 +844,7 @@ def test_scan_prefers_device_over_page_and_push(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "assistant", assistant)
 
     async def boom(_text):
-        raise AssertionError("设备通道不需要合成 mp3")
+        raise AssertionError("设备已经在念，网页不该再合成 mp3")
 
     monkeypatch.setattr(server, "_synthesize", boom)
 
@@ -855,11 +858,16 @@ def test_scan_prefers_device_over_page_and_push(monkeypatch, tmp_path):
 
     delivered, device_queue, page_queue = asyncio.run(run_once())
     assert delivered == 1
-    assert page_queue.empty()
-    assert sender.sent == []
-    event = json.loads(device_queue.get_nowait())
-    assert event["reply"].startswith("提醒：牛奶")
-    assert "audio" not in event
+    device_event = json.loads(device_queue.get_nowait())
+    page_event = json.loads(page_queue.get_nowait())
+    assert device_event["reply"].startswith("提醒：牛奶")
+    assert "audio" not in device_event
+    assert page_event["reply"] == device_event["reply"]
+    # 同一句话不该在客厅响两遍：网页这条不带 mp3
+    assert "audio" not in page_event
+    # 但手机照样要收到——人可能不在家
+    assert len(sender.sent) == 1
+    assert sender.sent[0][1]["body"].startswith("提醒：牛奶")
 
 
 def test_has_receivers_counts_device_channel(monkeypatch):
@@ -872,8 +880,9 @@ def test_has_receivers_counts_device_channel(monkeypatch):
     assert asyncio.run(server._has_receivers()) is True
 
 
-async def _fake_synthesize(reply):
-    return ""
+async def _fake_synthesize_audio(reply):
+    """假 mp3：断言里看它有没有被塞进事件（真合成不该在测试里跑）。"""
+    return "bXNwMw=="
 
 
 # ---------- 设备网关接口（ASR / TTS / ask）----------
