@@ -17,16 +17,33 @@ def test_clean_text_strips_sensevoice_tags():
 
 def test_available_is_false_without_model_dir(tmp_path):
     asr = SenseVoiceASR(str(tmp_path / "nope"))
+    assert asr.files_present() is False
     assert asr.available() is False
 
 
 def test_available_needs_both_files(tmp_path):
     (tmp_path / "model.int8.onnx").write_bytes(b"x")
     asr = SenseVoiceASR(str(tmp_path))
-    assert asr.available() is False  # 缺 tokens.txt
+    assert asr.files_present() is False  # 缺 tokens.txt
 
     (tmp_path / "tokens.txt").write_text("a 1\n", encoding="utf-8")
-    assert asr.available() is True
+    assert asr.files_present() is True
+
+
+def test_available_also_requires_the_runtime(tmp_path):
+    """文件齐了但依赖没装（2026-11-29 漏过 numpy）：available() 必须是 False。"""
+    (tmp_path / "model.int8.onnx").write_bytes(b"x")
+    (tmp_path / "tokens.txt").write_text("a 1\n", encoding="utf-8")
+    asr = SenseVoiceASR(str(tmp_path))
+
+    try:
+        import sherpa_onnx  # noqa: F401
+        import numpy  # noqa: F401
+        runtime = True
+    except Exception:
+        runtime = False
+
+    assert asr.available() is runtime
 
 
 def test_transcribe_without_model_raises_instead_of_guessing(tmp_path):

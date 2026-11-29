@@ -23,3 +23,6 @@ cnlunar==0.2.5
 # 不用 FunASR——同一个模型 PyTorch 版常驻 3.2GB，产品 4GB 的 BOM 装不下。
 # 模型本体在数据卷上（scripts/fetch_asr_model.py），不在这个包里。
 sherpa-onnx==2.0.3
+# sherpa-onnx 不声明这个依赖，但它的 Python 接口只吃 numpy 数组（踩过：
+# 没装时启动横幅说「识别已启用」，一说话才报 No module named 'numpy'）
+numpy==1.26.4

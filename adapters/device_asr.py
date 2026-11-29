@@ -34,15 +34,36 @@ class SenseVoiceASR:
         self.threads = max(1, int(threads or 1))
         self._recognizer = None
         self._lock = threading.RLock()
+        self._import_ok = None
 
     # ---------- 对外 ----------
 
-    def available(self):
-        """模型在不在。不看运行时库：真正载入失败由 transcribe 抛出来。"""
+    def files_present(self):
+        """模型文件在不在（不看运行时库）。"""
         if not self.model_dir:
             return False
         return os.path.exists(os.path.join(self.model_dir, MODEL_FILE)) \
             and os.path.exists(os.path.join(self.model_dir, TOKENS_FILE))
+
+    def available(self):
+        """能不能真识别：模型文件 + 运行库都能用。
+
+        2026-11-29 踩过：镜像里只装了 sherpa-onnx、漏了 numpy，启动横幅照样写
+        「识别已启用」，一说话才报 ModuleNotFoundError。所以这里真导一次包，
+        结果缓存——启动时就把问题摆在日志里，别等用户对着设备说话。
+        """
+        if not self.files_present():
+            return False
+        if self._import_ok is None:
+            try:
+                import numpy  # noqa: F401
+                import sherpa_onnx  # noqa: F401
+                self._import_ok = True
+            except Exception as exc:
+                print("⚠️ 设备语音识别不可用（%s）；补依赖或跑 "
+                      "scripts/fetch_asr_model.py" % exc, flush=True)
+                self._import_ok = False
+        return self._import_ok
 
     def transcribe_pcm(self, pcm):
         """16-bit 小端 PCM（16k 单声道）→ 文本。听不清就返回空串。"""
