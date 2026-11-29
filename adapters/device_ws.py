@@ -53,6 +53,18 @@ REALTIME_FALLBACK_MS = 8000
 # 最后一个 Opus 包发出去到 `tts stop` 之间留的余量：设备要缓冲、要起播，
 # stop 早到一点就会把最后一句砍掉。0.35 秒够补这个差。
 TTS_STOP_MARGIN_SECONDS = 0.35
+# 打断（播报中喊「停」）：连续这么多毫秒的语音就送去识别一次
+BARGE_IN_SPEECH_MS = 300
+# 识别没命中打断词之后的冷却：同一句话别反复送识别
+BARGE_IN_COOLDOWN_SECONDS = 1.5
+# 送去识别的音频长度：1.5 秒够装下「停」「别说了」
+BARGE_IN_FRAMES = 25
+# 算打断的话。判据放在**识别文本**上而不是「VAD 觉得有人说话」——扬声器漏音
+# 也会让 VAD 有反应，那种音频识别出来是「。」，不该把自己打断。
+INTERRUPT_WORDS = (
+    "停", "别说了", "别说", "不用了", "不要了", "闭嘴", "打住", "安静",
+)
+INTERRUPT_EXCEPTIONS = ("别停", "不要停", "不用停")
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -85,6 +97,19 @@ def ota_payload(ws_url, token, device_version="", timezone_offset=480,
     }
 
 
+def _is_interrupt(text):
+    """这句话是在叫停吗（播报中才用）。空文本/纯标点一律不算。"""
+    spoken = "".join(
+        char for char in str(text or "")
+        if char.isalnum() or "\u4e00" <= char <= "\u9fff"
+    )
+    if not spoken:
+        return False
+    if any(word in spoken for word in INTERRUPT_EXCEPTIONS):
+        return False
+    return any(word in spoken for word in INTERRUPT_WORDS)
+
+
 def _has_content(text):
     """有没有能当话听的字：中文或字母数字（标点、空白不算）。"""
     for char in str(text or ""):
@@ -115,7 +140,8 @@ class DeviceSession:
 
     def __init__(self, websocket, ask, client_id="device:unknown",
                  stub_text="", transcribe=None, speak_audio=None,
-                 wake_words=(), wake_ack="", endpointer=None, log=None):
+                 wake_words=(), wake_ack="", endpointer=None, barge_in=None,
+                 log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -129,11 +155,21 @@ class DeviceSession:
         self.wake_ack = (wake_ack or "").strip()
         # 「说完了」判断（realtime 模式）：None = 没有 VAD，退回按固定时长切
         self._endpointer = endpointer
+        # 播报中判「喊停」的第二个 VAD（和上面那个分开，免得状态互相污染）
+        self._barge_in = barge_in
+        self._barge_frames = []
+        self._barge_frames_limit = BARGE_IN_FRAMES
+        self._barge_task = None
+        self._barge_cooldown_until = 0.0
         self._realtime = False
         self._fallback_ms = 0
         self._ack_task = None
         # 我们在出声（提醒播报）：这时设备上行的都是扬声器回声，不能收
         self._speaking = False
+        # `_speak` 的嵌套层数（应答 + 一轮不会嵌套，但提醒里可能）
+        self._playback = 0
+        # 被打断：`_speak` 每发一包都看它
+        self._interrupt = False
         # 预合成并发闸门在 run() 里建：Python 3.9 的 Semaphore 构造时要拿事件循环
         self._audio_slots = None
         self.session_id = ""
@@ -275,6 +311,8 @@ class DeviceSession:
         await self._cancel_turn()
         if self._ack_task is not None:
             self._ack_task.cancel()
+        if self._barge_task is not None:
+            self._barge_task.cancel()
         if self._idle_task is not None:
             self._idle_task.cancel()
         if self._heartbeat_task is not None:
@@ -287,11 +325,12 @@ class DeviceSession:
         realtime 模式：设备一直上行，靠 VAD 判「说完了」，且**不能**每帧都重置
         待机计时——那样麦克风会永远开着。只有真有人说话才重置。
         """
-        # 我们正在播报：realtime 下设备照样上行，但这些是扬声器的回声（AEC 之后
-        # 的残留），不是用户的话。收进来会把「我们自己的声音」当成下一句。
-        if self._speaking:
-            return
-        if self._turn is not None and not self._turn.done():
+        # 我们正在出声：realtime 下设备照样上行，但那些是我们自己播出来的声音
+        # （AEC 之后的残余）。仍攒着——唤醒应答之后用户可能紧接着就说下一句；
+        # 一轮结束时 `_after_turn` 会清掉，不会变成下一轮。同时拿它们判「喊停」。
+        if self._playing:
+            self._remember_audio(chunk)
+            self._feed_barge_in(chunk)
             return
         self._remember_audio(chunk)
         if not self._realtime or self._endpointer is None:
@@ -313,6 +352,72 @@ class DeviceSession:
             self._start_turn()
         elif self._endpointer.heard_speech:
             self._touch()
+
+    @property
+    def _playing(self):
+        """这一轮还在进行（想事、合成、出声都算）：设备这时上行的不是新问题。"""
+        return (
+            self._playback > 0
+            or self._speaking
+            or (self._turn is not None and not self._turn.done())
+        )
+
+    def _feed_barge_in(self, chunk):
+        """播报中听到人说话：只有真识别出「停」这类话才打断。
+
+        判据放在**识别结果**上，而不是「VAD 觉得有人在说话」：扬声器漏一点音，
+        VAD 也会说有语音，但那段音频识别出来是「。」。用 VAD 直接打断，等于
+        让设备被自己的声音打断。
+        """
+        if self._barge_in is None or self._transcribe is None:
+            return
+        self._barge_frames.append(chunk)
+        if len(self._barge_frames) > self._barge_frames_limit:
+            self._barge_frames.pop(0)
+        if time.monotonic() < self._barge_cooldown_until:
+            return
+        if self._barge_task is not None and not self._barge_task.done():
+            return
+        try:
+            self._barge_in.feed(chunk)
+        except Exception as exc:
+            self.log.warning("打断判断不可用：%s", exc)
+            self._barge_in = None
+            return
+        if self._barge_in.speech_ms < BARGE_IN_SPEECH_MS:
+            return
+        self._barge_task = asyncio.ensure_future(self._run_barge_in())
+
+    async def _run_barge_in(self):
+        frames = list(self._barge_frames)
+        if self._barge_in is not None:
+            self._barge_in.reset()
+        try:
+            text = await asyncio.to_thread(self._transcribe, frames)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            text = ""
+        text = str(text or "").strip()
+        print("✋ 播报中听到：%s" % (text or "（没听清）"), flush=True)
+        if not _is_interrupt(text):
+            # 不是喊停：冷却一会儿再听，别把同一句话反复送识别
+            self._barge_cooldown_until = time.monotonic() + BARGE_IN_COOLDOWN_SECONDS
+            return
+        await self._stop_playback()
+
+    async def _stop_playback(self):
+        """立刻停住播报（喊停/打断）。设备收到 tts stop 就切聆听、丢掉缓冲。"""
+        self._interrupt = True
+        self._barge_frames = []
+        if self._barge_in is not None:
+            self._barge_in.reset()
+        if self._turn is not None and not self._turn.done():
+            self._turn.cancel()
+        print("✋ 打断播报", flush=True)
+        await self._send({
+            "type": "tts", "state": "stop", "session_id": self.session_id,
+        })
 
     async def speak_reminder(self, text):
         """服务端主动播报一条提醒：打断这一轮，念完回待机（连接不关）。
@@ -592,46 +697,65 @@ class DeviceSession:
         的音频会被丢掉。本机局域网发得比播放快得多，发完就发 stop 等于把最后一句
         砍掉（2026-11-29 真机：用户听到「说一半停了」）。
         """
-        await self._send({
-            "type": "llm", "emotion": "neutral", "text": text,
-            "session_id": self.session_id,
-        })
-        await self._send({
-            "type": "tts", "state": "start", "session_id": self.session_id,
-        })
-        sentences = split_sentences(text)
-        tasks = []
-        duration = 0.0
-        playing_since = None
+        self._interrupt = False
+        self._playback += 1
+        self._barge_frames = []
+        if self._barge_in is not None:
+            self._barge_in.reset()
         try:
-            for sentence in sentences:
-                tasks.append(asyncio.ensure_future(self._render(sentence)))
-            for sentence, task in zip(sentences, tasks):
-                # 字幕先出（和上游一致），音频随后就到；预合成保证几乎不用等
-                await self._send({
-                    "type": "tts", "state": "sentence_start", "text": sentence,
-                    "session_id": self.session_id,
-                })
-                packets = await self._await_audio(task)
-                for packet in packets:
-                    if playing_since is None:
-                        playing_since = time.monotonic()
-                    await self.websocket.send_bytes(packet)
-                duration += len(packets) * FRAME_MS / 1000.0
+            await self._send({
+                "type": "llm", "emotion": "neutral", "text": text,
+                "session_id": self.session_id,
+            })
+            await self._send({
+                "type": "tts", "state": "start", "session_id": self.session_id,
+            })
+            sentences = split_sentences(text)
+            tasks = []
+            duration = 0.0
+            playing_since = None
+            try:
+                for sentence in sentences:
+                    tasks.append(asyncio.ensure_future(self._render(sentence)))
+                for sentence, task in zip(sentences, tasks):
+                    if self._interrupt:
+                        break
+                    # 字幕先出（和上游一致），音频随后就到；预合成保证几乎不用等
+                    await self._send({
+                        "type": "tts", "state": "sentence_start", "text": sentence,
+                        "session_id": self.session_id,
+                    })
+                    packets = await self._await_audio(task)
+                    for packet in packets:
+                        if self._interrupt:
+                            break
+                        if playing_since is None:
+                            playing_since = time.monotonic()
+                        await self.websocket.send_bytes(packet)
+                    duration += len(packets) * FRAME_MS / 1000.0
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+            if self._interrupt:
+                # 喊停：stop 已经由 `_stop_playback` 发过了，别再重复、也别等
+                return duration
+            if playing_since is not None:
+                # 已经放掉的时间不算，剩下的等它放完；多留一点余量给设备缓冲
+                remaining = duration + TTS_STOP_MARGIN_SECONDS \
+                    - (time.monotonic() - playing_since)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+            await self._send({
+                "type": "tts", "state": "stop", "session_id": self.session_id,
+            })
+            return duration
         finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-        if playing_since is not None:
-            # 已经放掉的时间不算，剩下的等它放完；多留一点余量给设备缓冲
-            remaining = duration + TTS_STOP_MARGIN_SECONDS \
-                - (time.monotonic() - playing_since)
-            if remaining > 0:
-                await asyncio.sleep(remaining)
-        await self._send({
-            "type": "tts", "state": "stop", "session_id": self.session_id,
-        })
-        return duration
+            self._playback -= 1
+            if self._playback <= 0:
+                self._barge_frames = []
+                if self._barge_in is not None:
+                    self._barge_in.reset()
 
     async def _await_audio(self, task):
         """等这一句的包；超时/失败都退化成「只发字幕」，不拖住整轮。"""

@@ -1813,6 +1813,12 @@ async def device_voice_ws(websocket: WebSocket):
     endpointer = _new_endpointer() if opus_codec.available() else None
     if endpointer is not None and not endpointer.available():
         endpointer = None
+    # 播报中判「喊停」：要识别，所以没有 ASR 就不做（宁可不打断，也别被自己打断）
+    barge_in = None
+    if endpointer is not None and transcribe is not None:
+        barge_in = _new_endpointer()
+        if not barge_in.available():
+            barge_in = None
     wake_words = [
         word.strip()
         for word in DEVICE_WAKE_WORDS.replace("，", ",").split(",")
@@ -1823,7 +1829,7 @@ async def device_voice_ws(websocket: WebSocket):
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
         transcribe=transcribe, speak_audio=speak_audio,
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
-        endpointer=endpointer,
+        endpointer=endpointer, barge_in=barge_in,
     )
     # 提醒要能找到这条连接（`_notify`）：设备连着我们，就不该再绕小智桥
     device_sessions.add(session)

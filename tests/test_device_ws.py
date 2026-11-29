@@ -113,6 +113,10 @@ class _FakeEndpointer:
         return self.frames > 0
 
     @property
+    def speech_ms(self):
+        return 999 if self.frames else 0
+
+    @property
     def silence_ms_since_speech(self):
         return 0
 
@@ -570,6 +574,82 @@ async def _speak_and_close(session, text):
     await session._speak(text)
     if session._idle_task is not None:
         session._idle_task.cancel()
+
+
+def test_shouting_stop_during_playback_cuts_the_reply_off():
+    """播报中喊「停」：立刻停，后面的句子不再下发。"""
+    websocket = _FakeWebSocket()
+
+    async def audio(sentence):
+        for _ in range(20):
+            yield b"\x09"
+            await asyncio.sleep(0.01)
+
+    session = device_ws_module.DeviceSession(
+        websocket, lambda text: {"reply": ""},
+        transcribe=lambda frames: "停", speak_audio=audio,
+        barge_in=_FakeEndpointer(frames=1),
+    )
+    session.session_id = "s"
+
+    async def scenario():
+        speaking = asyncio.ensure_future(session._speak("第一句。第二句。"))
+        await asyncio.sleep(0.12)
+        session._on_audio_frame(b"\x00" * 40)   # 播报中这一帧被 VAD 判成说话
+        await asyncio.sleep(0.25)
+        await speaking
+        if session._barge_task is not None:
+            await session._barge_task
+
+    asyncio.run(scenario())
+
+    subtitles = [payload["text"] for payload in websocket.sent
+                 if payload.get("state") == "sentence_start"]
+    assert subtitles == ["第一句。"]
+    assert any(payload.get("state") == "stop" for payload in websocket.sent
+               if payload["type"] == "tts")
+    assert len(websocket.audio) < 40
+
+
+def test_playback_audio_that_is_not_an_interrupt_keeps_playing():
+    """扬声器漏音识别成「。」：不算喊停，继续念。"""
+    websocket = _FakeWebSocket()
+
+    async def audio(sentence):
+        for _ in range(5):
+            yield b"\x09"
+            await asyncio.sleep(0.005)
+
+    session = device_ws_module.DeviceSession(
+        websocket, lambda text: {"reply": ""},
+        transcribe=lambda frames: "。", speak_audio=audio,
+        barge_in=_FakeEndpointer(frames=1),
+    )
+    session.session_id = "s"
+
+    async def scenario():
+        speaking = asyncio.ensure_future(session._speak("第一句。第二句。"))
+        await asyncio.sleep(0.03)
+        session._on_audio_frame(b"\x00" * 40)
+        await asyncio.sleep(0.1)
+        await speaking
+
+    asyncio.run(scenario())
+
+    subtitles = [payload["text"] for payload in websocket.sent
+                 if payload.get("state") == "sentence_start"]
+    assert subtitles == ["第一句。", "第二句。"]
+
+
+def test_interrupt_words_are_recognised_but_not_their_negation():
+    assert device_ws_module._is_interrupt("停")
+    assert device_ws_module._is_interrupt("停下来")
+    assert device_ws_module._is_interrupt("别说了。")
+    assert device_ws_module._is_interrupt("不用了")
+    assert not device_ws_module._is_interrupt("别停")
+    assert not device_ws_module._is_interrupt("不要停")
+    assert not device_ws_module._is_interrupt("今天天气怎么样")
+    assert not device_ws_module._is_interrupt("。")
 
 
 def test_reminder_is_spoken_then_the_device_goes_back_to_standby():

@@ -67,6 +67,11 @@ class Endpointer:
         return self._speech_ms >= self.min_speech_ms
 
     @property
+    def speech_ms(self):
+        """连续说了多久（毫秒）：播报中靠它判断「有人开口了」。"""
+        return self._speech_ms
+
+    @property
     def silence_ms_since_speech(self):
         return self._silence_ms
 
