@@ -95,7 +95,7 @@ class Endpointer:
                 return False
             if not pcm:
                 return False
-            vad.accept_waveform(SAMPLE_RATE, _to_float32(pcm))
+            vad.accept_waveform(_to_float32(pcm))
             speech = bool(vad.is_speech_detected())
             if speech:
                 self._speech_ms += FRAME_MS

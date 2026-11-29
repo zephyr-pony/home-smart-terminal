@@ -9,8 +9,8 @@ class _FakeVad:
         self.speech = speech
         self.resets = 0
 
-    def accept_waveform(self, sample_rate, samples):
-        assert sample_rate == 16000
+    def accept_waveform(self, samples):
+        # sherpa-onnx 2.0.3 的签名只有 samples（采样率在 VadModelConfig 里）
         assert len(samples) > 0
 
     def is_speech_detected(self):

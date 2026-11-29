@@ -408,6 +408,9 @@ class DeviceSession:
     def _start_turn(self):
         if self._turn is not None and not self._turn.done():
             self._turn.cancel()
+        # 用户直接开口问了：唤醒应答不该再念下去（两路 TTS 会互相插话）
+        if self._ack_task is not None and not self._ack_task.done():
+            self._ack_task.cancel()
         self._turn = asyncio.create_task(self._run_turn())
         # 这一轮结束后重新开始计时：用户不再说话就回待机
         self._turn.add_done_callback(lambda _task: self._touch())
