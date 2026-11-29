@@ -683,6 +683,34 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
     assert not [payload for payload in websocket.sent if payload["type"] == "stt"]
 
 
+def test_question_right_after_the_wake_word_is_still_answered(monkeypatch):
+    """「小马，今天天气怎么样」一口气说完：应答还在念，问题也要接住，
+    不能等应答念完再听（realtime 下设备不会再发 start）。"""
+    fake = _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server.device_asr, "available", lambda: True)
+    monkeypatch.setattr(server, "_device_transcribe",
+                        lambda frames: "今天天气怎么样")
+    monkeypatch.setattr(server, "_new_endpointer", lambda: _FakeEndpointer(frames=2))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "detect", "text": "小马",
+            "session_id": session_id,
+        })
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_bytes(b"\x00" * 40)
+        _events_until_tts_stop(ws)
+
+    assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
+
+
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):
     """④：设备唤醒后把「小马」发上来，这是「我在听」，不是让模型回答「谁是小马」。"""
     fake = _configure(monkeypatch, stub="小马")

@@ -346,6 +346,15 @@ class DeviceSession:
         if self._playing:
             self._remember_audio(chunk)
             self._feed_barge_in(chunk)
+            # 唤醒应答还在念，用户就接着说下一句了（「小马，今天天气怎么样」）：
+            # 这一段也要照常判「说完了」，否则那句话就白说了。
+            if self._ack_playing and self._realtime and self._endpointer is not None:
+                try:
+                    if self._endpointer.feed(chunk):
+                        self._start_turn()
+                except Exception as exc:
+                    self.log.warning("应答期间的 VAD 出错：%s", exc)
+                    self._endpointer = None
             return
         self._remember_audio(chunk)
         if not self._realtime or self._endpointer is None:
@@ -367,6 +376,10 @@ class DeviceSession:
             self._start_turn()
         elif self._endpointer.heard_speech:
             self._touch()
+
+    @property
+    def _ack_playing(self):
+        return self._ack_task is not None and not self._ack_task.done()
 
     @property
     def _playing(self):
