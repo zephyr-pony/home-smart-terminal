@@ -1,0 +1,15 @@
+# 每周一上午看一次证书。
+#
+# 提前 21 天开始报，三个月一签的证书意味着至少有三次机会看到提醒。
+# Persistent=true：那周机器关着，开机后补跑一次。
+[Unit]
+Description=每周检查一次 Tailscale 证书
+
+[Timer]
+OnCalendar=Mon 09:15:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=xiaoma-cert.service
+
+[Install]
+WantedBy=timers.target

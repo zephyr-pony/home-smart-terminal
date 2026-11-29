@@ -1,0 +1,23 @@
+# 每周检查 Tailscale 给 https 签的证书还有多久到期（只报告，不续签）
+#
+# 证书在 /var/lib/tailscale/certs/ 下，目录是 root 0700，所以这个单元必须以 root 跑。
+# 脚本本身在仓库里，用软链接挂到 /usr/local/bin：以后改脚本、deploy 一拉就生效，
+# 不用重新安装单元。
+#
+# 装法：
+#   sudo ln -sf /opt/opencode-my/infra/ubuntu/xiaoma-cert-check.sh /usr/local/bin/xiaoma-cert-check
+#   sudo ln -sf /opt/opencode-my/infra/ubuntu/xiaoma-alert.sh /usr/local/bin/xiaoma-alert
+#   sudo cp infra/ubuntu/xiaoma-cert.service infra/ubuntu/xiaoma-cert.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now xiaoma-cert.timer
+
+[Unit]
+Description=检查 Tailscale 证书到期时间
+Wants=tailscaled.service
+After=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/xiaoma-cert-check
+# 只读一个证书、发一条推送，不该跟服务抢什么
+Nice=10

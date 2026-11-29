@@ -13,6 +13,9 @@ infra/ubuntu/
 ├─ xiaoma-backup-upload.service
 ├─ xiaoma-backup-upload.timer  # 每天 04:10 触发上传
 ├─ xiaoma-alert.sh          # 出问题往手机推一条（走小马 Web Push）
+├─ xiaoma-cert-check.sh     # 看 Tailscale 证书还剩几天（只报告不续签）
+├─ xiaoma-cert.service
+├─ xiaoma-cert.timer        # 每周一 09:15 检查
 └─ deploy_server.sh 在 ../scripts/  # 服务器自己拉 GitHub + 重建 + 回滚
 ```
 
@@ -199,6 +202,33 @@ systemctl list-timers xiaoma-backup.timer
   `infra/ubuntu/xiaoma-backup-upload.{service,timer}` 拷进 `~/.config/systemd/user/`，
   再 `loginctl enable-linger "$USER"`、`systemctl --user enable --now xiaoma-backup-upload.timer`。
 - 位置、日志、清理云端旧包的细节见 `docs/backup.md` 的「异地那一份」。
+
+### 5.2 证书到期兜底
+
+`https://xiaoma.tail8025f9.ts.net` 是 `tailscale serve` 起的，证书由 tailscaled 自己申请、
+自己续，正常情况下不用管。但它要靠「连得上控制面 + 管理后台开着 HTTPS 证书」两件事，
+这两件坏了都是静默的：机器照跑，直到某天外部浏览器开局就报证书错误。
+
+所以每周一 09:15 有个 `xiaoma-cert.timer` 读一次
+`/var/lib/tailscale/certs/<名字>.crt`，**剩不到 21 天**就往手机推一条；读不到证书也推。
+它**不自动续签**——自己去写那个文件会和 tailscaled 抢，续成功也可能不被重新加载，
+只会给出「已经好了」的假象。
+
+```bash
+sudo ln -sf /opt/opencode-my/infra/ubuntu/xiaoma-cert-check.sh /usr/local/bin/xiaoma-cert-check
+sudo ln -sf /opt/opencode-my/infra/ubuntu/xiaoma-alert.sh /usr/local/bin/xiaoma-alert
+sudo cp infra/ubuntu/xiaoma-cert.service infra/ubuntu/xiaoma-cert.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now xiaoma-cert.timer
+
+sudo systemctl start xiaoma-cert.service   # 立刻跑一次
+journalctl -u xiaoma-cert.service -n 20
+systemctl list-timers xiaoma-cert.timer
+```
+
+脚本挂在仓库里的软链上，所以改了脚本 `xiaoma-deploy` 一拉就生效，不用重装单元。
+真要手动续：`sudo tailscale cert xiaoma.tail8025f9.ts.net`；先看管理后台
+Machines → 该节点 → HTTPS Certificates 是不是被关了。
 
 ## 6. 端口与暴露面
 
