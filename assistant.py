@@ -1246,6 +1246,9 @@ class Assistant:
                     args_raw = args
                     args, blocked = guard_write_args(name, args, user_text)
                     if blocked:
+                        # 被拦下的调用不执行，但日志里要看得见：否则「模型凭空建了/改了
+                        # 一条任务」和「它根本没提过」在日志上分不出来（2026-11-29 查过）
+                        print("🚫 %s 被护栏拦下：%s" % (name, blocked))
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.get("id", ""),
