@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import server
+from adapters import device_ws as device_ws_module
 from adapters.device_ws import ota_payload, split_sentences
 
 
@@ -293,6 +294,24 @@ def test_transcriber_failure_does_not_break_the_session(monkeypatch):
 
     assert events[0]["type"] == "stt"
     assert again["type"] == "stt"
+
+
+def test_silence_sends_the_device_back_to_standby(monkeypatch):
+    """设备不会自己安静下来：15 秒没人说话就该下发 session idle（麦克风关掉）。"""
+    fake = _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    monkeypatch.setattr(server, "device_asr", _FakeASR(""))
+    monkeypatch.setattr(device_ws_module, "IDLE_AFTER_VOICE_SECONDS", 0.15)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_bytes(b"\x00" * 40)  # 有声音 → 重新计时
+        idle = ws.receive_json()
+
+    assert idle["type"] == "session"
+    assert idle["state"] == "idle"
+    assert fake.calls == []
 
 
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):

@@ -37,6 +37,9 @@ AUDIO_PREFETCH = 2
 # 单句合成上限：edge-tts 偶发挂住，超过这个时间就放弃这句的音频（字幕照发），
 # 不能让一轮对话永远卡住。
 AUDIO_TIMEOUT_SECONDS = 15
+# 多久没声音就让设备回待机（和小智上游的 idle_after_voice_time 对齐）：
+# 不回落的话设备会一直开着麦克风往上传，费电也占着上行。
+IDLE_AFTER_VOICE_SECONDS = 15
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -113,6 +116,7 @@ class DeviceSession:
         self._dropped_frames = 0
         self.log = log or logger
         self._turn = None
+        self._idle_task = None
         self._closed = False
 
     # ---------- 对外 ----------
@@ -181,6 +185,7 @@ class DeviceSession:
                     self._frames.append(chunk)
                 else:
                     self._dropped_frames += 1
+                self._touch()
                 continue
             text = message.get("text")
             if not text:
@@ -192,6 +197,8 @@ class DeviceSession:
             if isinstance(payload, dict):
                 await self._handle(payload)
         await self._cancel_turn()
+        if self._idle_task is not None:
+            self._idle_task.cancel()
 
     async def _handle(self, payload):
         kind = payload.get("type")
@@ -202,6 +209,7 @@ class DeviceSession:
                 await self._cancel_turn()
                 self._frames = []
                 self._dropped_frames = 0
+                self._touch()
             elif state in ("stop", "detect"):
                 # detect 是设备自己判「说完了」；服务端 VAD 接上之后要区分
                 self._start_turn()
@@ -216,12 +224,43 @@ class DeviceSession:
         else:
             self.log.debug("不认识的消息类型：%s", kind)
 
+    # ---------- 待机回落 ----------
+
+    def _touch(self):
+        """有声音（或新一轮开始）就重置待机计时。
+
+        设备自己是「听到唤醒词 → 开麦上传」，不会自己安静下来；服务端不下发
+        `session idle` 它就一直是聆听态、麦克风常开（实测约 3.7KB/s 上行）。
+        """
+        if self._closed:
+            return
+        if self._idle_task is not None and not self._idle_task.done():
+            self._idle_task.cancel()
+        self._idle_task = asyncio.create_task(self._idle_later())
+
+    async def _idle_later(self):
+        try:
+            await asyncio.sleep(IDLE_AFTER_VOICE_SECONDS)
+        except asyncio.CancelledError:
+            return
+        if self._closed:
+            return
+        # 正在说话/回答时不打断，等这一轮收尾（它结束时还会再排一次）
+        if self._turn is not None and not self._turn.done():
+            return
+        self._frames = []
+        await self._send({
+            "type": "session", "state": "idle", "session_id": self.session_id,
+        })
+
     # ---------- 一轮对话 ----------
 
     def _start_turn(self):
         if self._turn is not None and not self._turn.done():
             self._turn.cancel()
         self._turn = asyncio.create_task(self._run_turn())
+        # 这一轮结束后重新开始计时：用户不再说话就回待机
+        self._turn.add_done_callback(lambda _task: self._touch())
 
     async def _cancel_turn(self):
         turn, self._turn = self._turn, None
