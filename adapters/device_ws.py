@@ -47,6 +47,9 @@ IDLE_AFTER_VOICE_SECONDS = 15
 # 60 秒一次，留足余量；设备正在聆听时不发（见 `_heartbeat_loop` 的静默判断）。
 HEARTBEAT_SECONDS = 60
 HEARTBEAT_QUIET_SECONDS = 30
+# realtime 模式下没有 VAD 时的兜底：攒够这么久就先识别这一轮（会切碎长句，
+# 但比「用户说完了设备一直不说话」强）。正常情况都该带上 silero VAD。
+REALTIME_FALLBACK_MS = 8000
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -101,7 +104,7 @@ class DeviceSession:
 
     def __init__(self, websocket, ask, client_id="device:unknown",
                  stub_text="", transcribe=None, speak_audio=None,
-                 wake_words=(), wake_ack="", log=None):
+                 wake_words=(), wake_ack="", endpointer=None, log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -113,6 +116,11 @@ class DeviceSession:
         # 唤醒词（阶段④）：设备唤醒后先把这个词发上来，当成命令去答就错了
         self.wake_words = [word.strip() for word in (wake_words or ()) if word.strip()]
         self.wake_ack = (wake_ack or "").strip()
+        # 「说完了」判断（realtime 模式）：None = 没有 VAD，退回按固定时长切
+        self._endpointer = endpointer
+        self._realtime = False
+        self._fallback_ms = 0
+        self._ack_task = None
         # 预合成并发闸门在 run() 里建：Python 3.9 的 Semaphore 构造时要拿事件循环
         self._audio_slots = None
         self.session_id = ""
@@ -239,8 +247,7 @@ class DeviceSession:
                 break
             chunk = message.get("bytes")
             if chunk is not None:
-                self._remember_audio(chunk)
-                self._touch()
+                self._on_audio_frame(chunk)
                 continue
             text = message.get("text")
             if not text:
@@ -253,10 +260,51 @@ class DeviceSession:
             if isinstance(payload, dict):
                 await self._handle(payload)
         await self._cancel_turn()
+        if self._ack_task is not None:
+            self._ack_task.cancel()
         if self._idle_task is not None:
             self._idle_task.cancel()
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
+
+    def _on_audio_frame(self, chunk):
+        """收到一帧上行音频。
+
+        auto/manual 模式：设备自己会发 stop，这里只攒帧。
+        realtime 模式：设备一直上行，靠 VAD 判「说完了」，且**不能**每帧都重置
+        待机计时——那样麦克风会永远开着。只有真有人说话才重置。
+        """
+        self._remember_audio(chunk)
+        if not self._realtime or self._endpointer is None:
+            if not self._realtime:
+                self._touch()
+            else:
+                # 没有 VAD 时的兜底：攒够一段就先识别，总比一直不说话强
+                self._fallback_ms += FRAME_MS
+                if self._fallback_ms >= REALTIME_FALLBACK_MS and self._turn is None:
+                    self._start_turn()
+            return
+        if self._turn is not None and not self._turn.done():
+            return
+        try:
+            done = self._endpointer.feed(chunk)
+        except Exception as exc:
+            self.log.warning("VAD 出错，这一轮按兜底时长切：%s", exc)
+            self._endpointer = None
+            return
+        if done:
+            self._start_turn()
+        elif self._endpointer.heard_speech:
+            self._touch()
+
+    def _start_wake_ack(self, heard):
+        """唤醒应答。不能建成「一轮」：设备紧接着发 listen start，会被取消掉。"""
+        if not self.wake_ack:
+            return
+        if heard and not self._is_wake_word(heard):
+            return
+        task = asyncio.ensure_future(self._speak(self.wake_ack))
+        self._ack_task = task
 
     async def _heartbeat_loop(self):
         """待机时定期发 `session idle`，把设备的「通道超时」计时刷掉。
@@ -288,19 +336,35 @@ class DeviceSession:
             state = payload.get("state")
             # 设备侧事件很少，打一行便于对照真机日志（日志是唯一的观测通道）
             heard = str(payload.get("text") or "").strip()
-            print("🎧 设备 listen=%s%s" % (state, (" 文本=%s" % heard) if heard else ""),
-                  flush=True)
+            mode = str(payload.get("mode") or "").strip()
+            print("🎧 设备 listen=%s%s%s" % (
+                state,
+                (" mode=%s" % mode) if mode else "",
+                (" 文本=%s" % heard) if heard else "",
+            ), flush=True)
             if state == "start":
                 # 新一轮开始：上一轮还没说完就停掉（打断），音频重新攒
                 await self._cancel_turn()
                 self._frames = []
                 self._dropped_frames = 0
+                self._fallback_ms = 0
+                # AEC 开着时固件用 realtime：它一直上行、从不发 stop，
+                # 「说完了」得由我们判断（见 adapters/device_vad.py）
+                self._realtime = mode == "realtime"
+                if self._endpointer is not None:
+                    self._endpointer.reset()
                 self._touch()
-            elif state in ("stop", "detect"):
-                # detect 是设备自己判「说完了」；服务端 VAD 接上之后要区分
+            elif state == "detect":
+                # 唤醒词：设备在说「我醒了」，紧接着会发 start 开始收话。
+                # 这里不能起一轮（马上会被 start 取消），只回应答。
+                self._start_wake_ack(heard)
+            elif state == "stop":
+                # auto / manual 模式下设备自己判「说完了」
                 self._start_turn()
         elif kind == "abort":
             await self._cancel_turn()
+            if self._ack_task is not None:
+                self._ack_task.cancel()
             await self._send({
                 "type": "tts", "state": "stop", "session_id": self.session_id,
             })

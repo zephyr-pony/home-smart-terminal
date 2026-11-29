@@ -560,6 +560,19 @@ pytest tests -q
   `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③出声（已落地：
   `adapters/device_audio.py`，edge-tts → **ffmpeg** 转 Ogg/Opus 24k/60ms）
   ④MCP 透传（拍照/退出）与声纹。VAD/ASR 都放 `adapters/`，别塞进 `assistant` 的编排里。
+- **`listen detect` 是唤醒词，不是「说完了」**（2026-11-29 真机踩到）：固件
+  `SendWakeWordDetected` 发 `{"type":"listen","state":"detect","text":"小马"}`，后面
+  紧跟一条 `start`。把 detect 当成一轮会被 start 立刻取消，表现是「唤醒后设备进了
+  聆听、却既没应答也没回答」。应答在 detect 上单独发（独立任务，别建成一轮）。
+- **realtime 模式必须由服务端判「说完了」**：这块板开着 AEC，
+  `GetDefaultListeningMode()` 就是 realtime——设备一直上行、**从不发 `listen stop`**。
+  `adapters/device_vad.py` 用 silero VAD（2MB，`scripts/fetch_asr_model.py` 一起下到
+  `DEVICE_VAD_MODEL`）做收尾：说过话后静音 `DEVICE_VAD_SILENCE_MS`（600ms）算说完；
+  一直安静不算说完（唤醒后没人说话不能自己跑一轮）。realtime 下**不要**每帧都
+  `_touch()`，否则麦克风永远不关；只有 VAD 判到有人在说话才重置待机计时。
+- **待机心跳**：固件 `Protocol::IsTimeout()` = 「距上次收到服务端数据 > 120 秒」。
+  待机时我们不发话，隔两分钟再唤醒会先重连，**而且这条路径会丢唤醒词文本**。所以
+  每 60 秒发一条 `session idle`（空闲态收到不改状态），链路刚有动静 30 秒内不发。
 - **别用 ctypes 手写 Opus 编码器**：2026-11-29 真机上挂过两次（`c_char_p` 传输出缓冲区
   丢结果、`handle` 不包 `c_void_p` 截成 32 位 → 段错误把服务打挂）。解码那条是
   `c_void_p` + `POINTER(c_int16)`，签名对、实测稳；编码一律走 ffmpeg。

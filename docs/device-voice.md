@@ -63,9 +63,9 @@ Content-Type: application/json
 
 | 方向 | 消息 | 含义 |
 |---|---|---|
-| 设备→服务端 | `{"type":"listen","state":"start"}` | 开始收音（服务端丢掉上一轮） |
-| 设备→服务端 | `{"type":"listen","state":"stop"}` | 说完了，开始处理 |
-| 设备→服务端 | `{"type":"listen","state":"detect"}` | 设备侧 VAD 判「说完了」 |
+| 设备→服务端 | `{"type":"listen","state":"detect","text":"小马"}` | **唤醒词**（固件 `SendWakeWordDetected`）：我醒了，后面紧跟 `start` |
+| 设备→服务端 | `{"type":"listen","state":"start","mode":"realtime"}` | 开始收音（服务端丢掉上一轮）；`mode` 有 realtime / auto / manual |
+| 设备→服务端 | `{"type":"listen","state":"stop"}` | 说完了（**只有 auto / manual 模式会发**） |
 | 设备→服务端 | `{"type":"abort"}` | 打断：停止播放当前回复 |
 | 服务端→设备 | `{"type":"stt","text":"...","session_id":"..."}` | 识别结果 |
 | 服务端→设备 | `{"type":"llm","emotion":"neutral","text":"..."}` | 表情（可省） |
@@ -73,14 +73,33 @@ Content-Type: application/json
 | 服务端→设备 | `{"type":"tts","state":"sentence_start","text":"..."}` | 下一句字幕 |
 | 服务端→设备 | 二进制帧 | 24k 单声道 Opus，60ms 一帧 |
 | 服务端→设备 | `{"type":"tts","state":"stop"}` | 播报结束 |
-| 服务端→设备 | `{"type":"session","state":"idle"}` | 安静够久，回待机（保留连接） |
+| 服务端→设备 | `{"type":"session","state":"idle"}` | 安静够久，回待机（保留连接）；待机时也当心跳 |
+
+### realtime 模式：谁说「说完了」
+
+这块板开着 AEC，固件 `GetDefaultListeningMode()` 就直接返回 **realtime**：设备只管
+一直上行，**从不发 `listen stop`**，由服务端判断换气停顿（上游小智服务端有自己的
+VAD）。所以自建这边也必须有一个，否则用户说完只能干等 30 秒缓存上限。
+
+`adapters/device_vad.py` 用 sherpa-onnx 的 silero VAD（2MB，和 ASR 模型一起下）：
+说过话（≥250ms）之后连续静音 `DEVICE_VAD_SILENCE_MS`（默认 600ms）就收尾。一直
+安静不算说完，所以唤醒后没人说话不会莫名其妙跑一轮；`IDLE_AFTER_VOICE_SECONDS`
+到点照样下发 `session idle` 把麦克风关掉。没有 VAD 模型时退回「攒 8 秒先切一刀」。
+
+### 待机心跳
+
+固件 `Protocol::IsTimeout()` 是「距上次收到服务端数据 > **120 秒**」就判通道超时。
+待机时我们一句话不说，于是隔两分钟再喊唤醒词，设备会先重连——而且这条重连路径上
+**会丢掉唤醒词文本**（没有 `>> 小马`，服务端也就没回「在呢」）。所以待机时每 60 秒
+发一条 `session idle`（空闲态收到它不改状态），把那个时间戳刷掉。链路刚有动静
+30 秒内不发，别打断正在说话的人。
 
 ## 现在的实现状态
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件 | **已落地**（`adapters/device_ws.py`、`server.py`） |
-| ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`） |
+| ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 + silero VAD 收尾 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`、`adapters/device_vad.py`） |
 | ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发 | **已落地**（`adapters/device_audio.py`） |
 | ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`） | **部分落地**（2026-11-29）；MCP 透传（拍照）、声纹未做 |
 

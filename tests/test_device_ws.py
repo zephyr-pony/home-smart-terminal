@@ -73,6 +73,34 @@ def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
     return fake
 
 
+class _FakeEndpointer:
+    """假的收尾判断：喂够 N 帧就说「说完了」。"""
+
+    def __init__(self, frames=2):
+        self.frames = 0
+        self.limit = frames
+        self.resets = 0
+
+    def available(self):
+        return True
+
+    def reset(self):
+        self.frames = 0
+        self.resets += 1
+
+    @property
+    def heard_speech(self):
+        return self.frames > 0
+
+    @property
+    def silence_ms_since_speech(self):
+        return 0
+
+    def feed(self, chunk):
+        self.frames += 1
+        return self.frames >= self.limit
+
+
 def _device_headers(token="dev-token"):
     headers = {"device-id": "aa:bb:cc:dd:ee:ff", "protocol-version": "1"}
     if token:
@@ -367,6 +395,73 @@ def test_events_that_arrive_before_hello_are_replayed_in_order(monkeypatch):
                      if event["type"] == "tts")
     assert "在呢" in spoken
     assert fake.calls == []
+
+
+def test_detect_is_a_wake_word_not_the_end_of_speech(monkeypatch):
+    """真机上 `listen detect` 带的是唤醒词文本（「我醒了」），不是「我说完了」：
+    它后面紧跟着 `start`，当成一轮会被立刻取消，于是既没应答也没回答。"""
+    fake = _configure(monkeypatch, stub="今天天气怎么样")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "detect", "text": "小马",
+            "session_id": session_id,
+        })
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "在呢" in spoken
+    assert fake.calls == []
+
+
+def test_realtime_mode_ends_the_turn_by_voice_activity(monkeypatch):
+    """AEC 开着时设备不发 stop：由服务端 VAD 判断这一轮说完了。"""
+    fake = _configure(monkeypatch, stub="今天天气怎么样")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(
+        server, "_new_endpointer", lambda: _FakeEndpointer(frames=3)
+    )
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        for _ in range(3):
+            ws.send_bytes(b"\x00" * 40)
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
+    assert "交电费" in spoken
+
+
+def test_realtime_mode_without_vad_falls_back_to_a_time_slice(monkeypatch):
+    """没有 VAD 模型也不能让设备一直干说：攒够兜底时长就先识别这一轮。"""
+    fake = _configure(monkeypatch, stub="今天天气怎么样")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server, "_new_endpointer", lambda: None)
+    monkeypatch.setattr(device_ws_module, "REALTIME_FALLBACK_MS", 120)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        for _ in range(2):
+            ws.send_bytes(b"\x00" * 40)
+        events = _events_until_tts_stop(ws)
+
+    assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
 
 
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):

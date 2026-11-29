@@ -151,6 +151,13 @@ DEVICE_ASR_MODEL_DIR = _get(
     "DEVICE_ASR_MODEL_DIR", os.path.join(DATA_DIR, "models", "sense_voice")
 )
 DEVICE_ASR_THREADS = _get_int("DEVICE_ASR_THREADS", 2)
+# 设备语音的「说完了」判断（D96 阶段②）：AEC 开着时固件用 realtime 模式，从不发
+# `listen stop`，只能由服务端判断换气停顿。silero VAD 只有 2MB，和 ASR 一起下。
+DEVICE_VAD_MODEL = _get(
+    "DEVICE_VAD_MODEL", os.path.join(DATA_DIR, "models", "silero_vad.onnx")
+)
+# 说过话之后连续静音多久算说完；太短会切碎长句，太长用户要干等
+DEVICE_VAD_SILENCE_MS = _get_int("DEVICE_VAD_SILENCE_MS", 600)
 # 唤醒词文本（阶段④）：设备唤醒后把命中的那个词当第一条话发上来，
 # 不能当成用户请求丢给模型。逗号分隔，和固件 sdkconfig 里那几组对应。
 DEVICE_WAKE_WORDS = _get("DEVICE_WAKE_WORDS", "小马,小马小马,你好小马,小牛马")

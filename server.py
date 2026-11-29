@@ -43,6 +43,8 @@ from config import (
     DEVICE_ASR_THREADS,
     DEVICE_STUB_TEXT,
     DEVICE_TOKEN,
+    DEVICE_VAD_MODEL,
+    DEVICE_VAD_SILENCE_MS,
     DEVICE_WAKE_ACK,
     DEVICE_WAKE_WORDS,
     DEVICE_WS_URL,
@@ -96,6 +98,7 @@ from adapters.home_ws import run_event_stream
 from adapters.mcp_endpoint import MCPEndpoint
 from adapters import opus_codec
 from adapters import device_audio
+from adapters import device_vad
 from adapters.device_asr import SenseVoiceASR
 from adapters.device_ws import DeviceSession, ota_payload
 from domain.push import PushStore
@@ -1144,6 +1147,10 @@ async def lifespan(app: FastAPI):
                 voice += " + edge-tts 出声"
             else:
                 voice += "（缺 ffmpeg，只发字幕）"
+            if device_vad.Endpointer(DEVICE_VAD_MODEL).available():
+                voice += " + silero VAD 收尾"
+            else:
+                voice += "（缺 silero VAD，realtime 模式只能按 8 秒切）"
             print("🗣 设备语音入口：已启用（%s）" % voice, flush=True)
         else:
             print("🗣 设备语音入口：已启用但听不到——缺 ASR 模型或 libopus，"
@@ -1261,6 +1268,11 @@ mcp_endpoint = MCPEndpoint(_mcp_ask)
 
 # 设备语音识别：懒加载，第一次真有人说话才吃那 400MB（D96 阶段②）
 device_asr = SenseVoiceASR(DEVICE_ASR_MODEL_DIR, DEVICE_ASR_THREADS)
+
+
+def _new_endpointer():
+    """每条连接一个：VAD 有内部状态（说话/静音计时），不能跨连接共用。"""
+    return device_vad.Endpointer(DEVICE_VAD_MODEL, DEVICE_VAD_SILENCE_MS)
 
 
 def _device_transcribe(frames):
@@ -1784,6 +1796,10 @@ async def device_voice_ws(websocket: WebSocket):
     if device_asr.available() and opus_codec.available():
         transcribe = _device_transcribe
     speak_audio = _device_speak_audio if opus_codec.available() else None
+    # realtime 模式（AEC 开）下设备不发 stop，收尾靠这个；没有就当没装，用兜底时长
+    endpointer = _new_endpointer() if opus_codec.available() else None
+    if endpointer is not None and not endpointer.available():
+        endpointer = None
     wake_words = [
         word.strip()
         for word in DEVICE_WAKE_WORDS.replace("，", ",").split(",")
@@ -1794,6 +1810,7 @@ async def device_voice_ws(websocket: WebSocket):
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
         transcribe=transcribe, speak_audio=speak_audio,
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
+        endpointer=endpointer,
     ).run()
 
 
