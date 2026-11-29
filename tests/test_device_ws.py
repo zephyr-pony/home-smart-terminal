@@ -74,6 +74,23 @@ def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
     return fake
 
 
+class _FakeWebSocket:
+    """只收下行：send_text / send_bytes 记下来就行。"""
+
+    def __init__(self):
+        self.sent = []
+        self.audio = []
+
+    async def send_text(self, text):
+        self.sent.append(json.loads(text))
+
+    async def send_bytes(self, packet):
+        self.audio.append(packet)
+
+    async def close(self, code=1000):
+        pass
+
+
 class _FakeEndpointer:
     """假的收尾判断：喂够 N 帧就说「说完了」。"""
 
@@ -520,6 +537,27 @@ def test_only_real_characters_count_as_heard_text():
     assert not device_ws_module._has_content("。")
     assert not device_ws_module._has_content("，。？！ …")
     assert not device_ws_module._has_content("   ")
+
+
+def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
+    """服务端主动播报：没有 stt、不进模型，念完下发 session idle 但不断连接。"""
+    websocket = _FakeWebSocket()
+    session = device_ws_module.DeviceSession(
+        websocket, lambda text: {"reply": ""}, client_id="device:aa:bb",
+    )
+    session.session_id = "s-reminder"
+
+    asyncio.run(session.speak_reminder("牛奶还有两天到期"))
+    if session._idle_task is not None:
+        session._idle_task.cancel()
+
+    types = [payload.get("type") for payload in websocket.sent]
+    assert types[0] == "llm"
+    assert "tts" in types
+    assert websocket.sent[-1] == {
+        "type": "session", "state": "idle", "session_id": "s-reminder",
+    }
+    assert not [payload for payload in websocket.sent if payload["type"] == "stt"]
 
 
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):

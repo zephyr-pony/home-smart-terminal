@@ -297,6 +297,9 @@ _subscribers = set()
 # 设备通道（小智服务端的提醒桥接器）：单独一组，投递时优先且不合成 mp3。
 # 为什么不复用页面订阅：页面要 mp3 自己播，设备走自己的 speak_txt；两条路径的负载不一样。
 _device_subscribers = set()
+# 自建设备语音（D96）的在线会话：提醒直接走这条 WebSocket，不再经过小智桥。
+# 只在事件循环线程里增删（WS handler / 提醒循环都在这个循环里），不用加锁。
+device_sessions = set()
 
 # 因订阅队列满而丢弃的事件次数（丢最旧或补投失败都计入；/api/status 暴露）
 dropped_events = 0
@@ -814,8 +817,16 @@ async def _notify(text, event):
     多端只改变「发给几个出口」，不会变成每轮都弹。
     """
     print("🔔 提醒：%s" % text, flush=True)
-    spoke_on_device = bool(_device_subscribers)
-    if spoke_on_device:
+    # 自建设备语音（D96）：设备连着我们的 WS 就直接念，不用再绕小智桥
+    spoke_on_device = False
+    for session in list(device_sessions):
+        try:
+            await session.speak_reminder(text)
+            spoke_on_device = True
+        except Exception as exc:
+            print("⚠️ 设备播报失败（%s）：%s" % (session.session_id[:8], exc), flush=True)
+    spoke_on_device = spoke_on_device or bool(_device_subscribers)
+    if _device_subscribers:
         await _broadcast(dict(event, reply=text), _device_subscribers)
     if _subscribers:
         payload = dict(event, reply=text)
@@ -854,7 +865,7 @@ async def _scan_once(now=None):
     push_count = 0
     if push_store is not None:
         push_count = await asyncio.to_thread(push_store.count_active)
-    if not (_device_subscribers or _subscribers or push_count):
+    if not (_device_subscribers or _subscribers or device_sessions or push_count):
         return 0
 
     # 软提醒等晚间兜底：白天不领取，就不会在饭桌上突然播报，
@@ -920,6 +931,8 @@ async def _scan_once(now=None):
 async def _has_receivers():
     """有人在收吗：在线设备、在线页面或未停用的 push 订阅。没有就别消耗提醒额度。"""
     if _device_subscribers:
+        return True
+    if device_sessions:
         return True
     if _subscribers:
         return True
@@ -1806,12 +1819,18 @@ async def device_voice_ws(websocket: WebSocket):
         if word.strip()
     ]
 
-    await DeviceSession(
+    session = DeviceSession(
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
         transcribe=transcribe, speak_audio=speak_audio,
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
         endpointer=endpointer,
-    ).run()
+    )
+    # 提醒要能找到这条连接（`_notify`）：设备连着我们，就不该再绕小智桥
+    device_sessions.add(session)
+    try:
+        await session.run()
+    finally:
+        device_sessions.discard(session)
 
 
 @app.get("/healthz")

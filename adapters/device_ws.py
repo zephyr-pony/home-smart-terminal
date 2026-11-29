@@ -129,6 +129,8 @@ class DeviceSession:
         self._realtime = False
         self._fallback_ms = 0
         self._ack_task = None
+        # 我们在出声（提醒播报）：这时设备上行的都是扬声器回声，不能收
+        self._speaking = False
         # 预合成并发闸门在 run() 里建：Python 3.9 的 Semaphore 构造时要拿事件循环
         self._audio_slots = None
         self.session_id = ""
@@ -284,6 +286,8 @@ class DeviceSession:
         """
         # 我们正在播报：realtime 下设备照样上行，但这些是扬声器的回声（AEC 之后
         # 的残留），不是用户的话。收进来会把「我们自己的声音」当成下一句。
+        if self._speaking:
+            return
         if self._turn is not None and not self._turn.done():
             return
         self._remember_audio(chunk)
@@ -305,6 +309,35 @@ class DeviceSession:
         if done:
             self._start_turn()
         elif self._endpointer.heard_speech:
+            self._touch()
+
+    async def speak_reminder(self, text):
+        """服务端主动播报一条提醒：打断这一轮，念完回待机（连接不关）。
+
+        提醒和「用户问一句」走同一条下行；区别只在于没有 stt、也没进模型。
+        念完后清掉音频和收尾状态——播报期间设备上行的都是我们自己的回声。
+        """
+        await self._cancel_turn()
+        if self._ack_task is not None:
+            self._ack_task.cancel()
+        self._speaking = True
+        try:
+            self._frames = []
+            self._dropped_frames = 0
+            if self._endpointer is not None:
+                self._endpointer.reset()
+            seconds = await self._speak(text)
+            # 包发完不等于念完：等设备把缓冲的音频放完再回待机
+            await asyncio.sleep(min(seconds + 0.4, 15))
+            await self._send({
+                "type": "session", "state": "idle",
+                "session_id": self.session_id,
+            })
+        finally:
+            self._speaking = False
+            self._frames = []
+            if self._endpointer is not None:
+                self._endpointer.reset()
             self._touch()
 
     def _start_wake_ack(self, heard):
@@ -405,7 +438,9 @@ class DeviceSession:
             return
         if self._closed:
             return
-        # 正在说话/回答时不打断，等这一轮收尾（它结束时还会再排一次）
+        # 正在说话/回答/播提醒时不打断，等这一轮收尾（它结束时还会再排一次）
+        if self._speaking:
+            return
         if self._turn is not None and not self._turn.done():
             return
         self._frames = []

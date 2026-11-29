@@ -708,6 +708,46 @@ MORNING = datetime(2026, 11, 27, 9, 0)
 EVENING = datetime(2026, 11, 27, 21, 0)
 
 
+class FakeDeviceSession:
+    """自建设备语音的在线会话（只关心提醒播报这一件事）。"""
+
+    def __init__(self, session_id="dev1"):
+        self.session_id = session_id
+        self.spoken = []
+
+    async def speak_reminder(self, text):
+        self.spoken.append(text)
+
+
+def test_notify_speaks_on_our_own_ws_device(monkeypatch):
+    """设备连在小马自己的 WS 上时，提醒直接走那条连接，不绕小智桥。"""
+    import asyncio
+
+    device = FakeDeviceSession()
+    monkeypatch.setattr(server, "device_sessions", {device})
+    monkeypatch.setattr(server, "_subscribers", set())
+    monkeypatch.setattr(server, "_device_subscribers", set())
+
+    async def no_push(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(server, "_send_push", no_push)
+
+    asyncio.run(server._notify("牛奶还有两天到期", {"type": "reminder"}))
+    assert device.spoken == ["牛奶还有两天到期"]
+
+
+def test_has_receivers_counts_our_own_ws_device(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(server, "device_sessions", {FakeDeviceSession()})
+    monkeypatch.setattr(server, "_device_subscribers", set())
+    monkeypatch.setattr(server, "_subscribers", set())
+    monkeypatch.setattr(server, "push_store", None)
+
+    assert asyncio.run(server._has_receivers()) is True
+
+
 def test_scan_skips_claim_without_any_channel(monkeypatch, tmp_path):
     import asyncio
 
@@ -716,6 +756,7 @@ def test_scan_skips_claim_without_any_channel(monkeypatch, tmp_path):
     make_push_env(monkeypatch, tmp_path, FakePushSender())
     monkeypatch.setattr(server, "_subscribers", set())
     monkeypatch.setattr(server, "_device_subscribers", set())
+    monkeypatch.setattr(server, "device_sessions", set())
 
     delivered = asyncio.run(server._scan_once())
     assert delivered == 0
