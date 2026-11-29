@@ -317,6 +317,9 @@ class DeviceSession:
         提醒和「用户问一句」走同一条下行；区别只在于没有 stt、也没进模型。
         念完后清掉音频和收尾状态——播报期间设备上行的都是我们自己的回声。
         """
+        if self._closed:
+            # 半开连接：让调用方把它当成「没送出去」，网页/推送还能接住
+            raise RuntimeError("设备连接已断开")
         await self._cancel_turn()
         if self._ack_task is not None:
             self._ack_task.cancel()
