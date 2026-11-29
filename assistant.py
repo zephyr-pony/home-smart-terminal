@@ -425,7 +425,10 @@ class Assistant:
         # 句子本身就在给某条没办完的任务换时间：先问一句再动（D94）。
         # 放在调模型之前——模型有时会自己反问「改还是另记」，再跟着的回答它
         # 既拿不到任务 id、标题也过不了护栏（2026-11-29 真机踩到）。
-        conflict = self.proposals.reschedule_conflict_for_text(text)
+        # 用户点开某条提醒时（task_id）已经指了是哪一条，不用再问。
+        conflict = None
+        if task_id is None:
+            conflict = self.proposals.reschedule_conflict_for_text(text)
         if conflict is not None:
             question = wording.reschedule_question(conflict)
             pending = self.confirmations.request(

@@ -75,6 +75,29 @@ def test_conflict_is_handled_before_the_model():
     assert len(assistant.llm.responses) == pending_before   # 模型一次都没调
 
 
+def test_bound_task_skips_the_conflict_question():
+    """点开某条提醒再说「改到后天」：已经指了哪一条，不该再问改还是另记。"""
+    items = Items(":memory:")
+    tasks = Tasks(":memory:")
+    task = tasks.add("取快递", TOMORROW + "T15:00:00", "custom")
+    assistant = Assistant(
+        memory=Memory(":memory:"), items=items,
+        llm=ScriptedLLM([
+            _tool_call("task_postpone", {"task_id": task["id"], "due_at": AFTER_TOMORROW}),
+            _stop("好，改到后天了。"),
+        ]),
+        clarifier=Clarifier(store=AgentStore(":memory:"), items=items),
+        tasks=tasks, facts=Facts(":memory:"),
+    )
+    assistant.confirm_write_actions = frozenset()
+
+    result = assistant.process_text("改到后天", client_id="c1", task_id=task["id"])
+
+    assert result["type"] != "confirm"
+    assert "task_postpone" in (result.get("used_tools") or [])
+    assert assistant.tasks.get(task["id"])["due_at"] == AFTER_TOMORROW + "T15:00:00"
+
+
 def test_same_title_new_date_asks_before_changing():
     assistant, task = make_assistant()
 
