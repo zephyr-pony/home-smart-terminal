@@ -1,0 +1,53 @@
+diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
+index d7abd36..455d7a0 100755
+--- a/scripts/build_default_assets.py
++++ b/scripts/build_default_assets.py
+@@ -711,6 +711,17 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
+     return config_values
+ 
+ 
++def split_wake_word_list(value):
++    """按逗号/分号拆成多个唤醒词：`xiao ma,ni hao xiao ma` → 两条。
++
++    上游一个 Kconfig 只放得下一个唤醒词；家里人可能喊「小马」「小马小马」
++    「你好小马」，互不冲突，所以这里把那个字符串拆成多条 MultiNet 命令。
++    运行时的 CustomWakeWord 本来就按 commands 数组逐条 add，不用改固件代码。
++    """
++    parts = [chunk.strip() for chunk in re.split(r"[,;]", str(value or ""))]
++    return [part for part in parts if part]
++
++
+ def read_custom_wake_word_from_sdkconfig(sdkconfig_path):
+     """
+     Read custom wake word configuration from sdkconfig
+@@ -1068,17 +1079,23 @@ def main():
+         language = get_language_from_multinet_models(multinet_model_names)
+         
+         # Build multinet_model info structure
++        # 唤醒词可以写多个（逗号分隔）：显示名同样用逗号分隔，数量不一致时
++        # 缺的那几个就用拼音当显示名——宁可显示得难看，也不要悄悄少一个词。
++        wake_words = split_wake_word_list(custom_wake_word_config['wake_word'])
++        displays = split_wake_word_list(custom_wake_word_config['display'])
++        commands = []
++        for index, word in enumerate(wake_words):
++            text = displays[index] if index < len(displays) else word
++            commands.append({
++                "command": word,
++                "text": text,
++                "action": "wake"
++            })
+         multinet_model_info = {
+             "language": language,
+             "duration": 3000,  # Default duration in ms
+             "threshold": custom_wake_word_config['threshold'],
+-            "commands": [
+-                {
+-                    "command": custom_wake_word_config['wake_word'],
+-                    "text": custom_wake_word_config['display'],
+-                    "action": "wake"
+-                }
+-            ]
++            "commands": commands
+         }
+         print(f"  custom wake word: {custom_wake_word_config['wake_word']} ({custom_wake_word_config['display']})")
+         print(f"  wake word language: {language}")

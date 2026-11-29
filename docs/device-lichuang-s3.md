@@ -108,16 +108,28 @@
 | **B. `USE_CUSTOM_WAKE_WORD`（MultiNet，拼音 `xiao ma`）** | 改 4 行 sdkconfig + 重编 | **已采用**：MultiNet 是命令词模型，远场命中率/误触发不如 WakeNet，必须实测 |
 | C. 定制 WakeNet「小马」模型 | 找乐鑫定制，周期与费用 | B 不行时再走；周期不可控，可能卡住验收 |
 
-sdkconfig 里实际生效的四项（`C:\esp\xiaozhi-esp32`，2026-11-29 编过一遍）：
+sdkconfig 里实际生效的项（`C:\esp\xiaozhi-esp32`，2026-11-29 编过一遍）：
 
 ```
 # CONFIG_USE_AFE_WAKE_WORD is not set      ← 关掉内置 WakeNet「你好小智」
 CONFIG_USE_CUSTOM_WAKE_WORD=y             ← 换成 MultiNet
-CONFIG_CUSTOM_WAKE_WORD="xiao ma"         ← 拼音，空格分隔
-CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小马"     ← 唤醒后发给服务端/显示的字
+CONFIG_CUSTOM_WAKE_WORD="xiao ma,xiao ma xiao ma,ni hao xiao ma,xiao niu ma"
+CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小马,小马小马,你好小马,小牛马"
 CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=20      ← 数字越小越灵敏；误触发多就调高
 CONFIG_SR_MN_CN_MULTINET7_QUANT=y         ← 中文 MultiNet 模型（原来是 NONE）
 ```
+
+**多个唤醒词**靠 `infra/device-firmware/wakewords.patch`：它改构建脚本
+（`scripts/build_default_assets.py`），把逗号分隔的字符串拆成多条 MultiNet 命令写进
+`index.json`。固件本来就支持 `commands` 数组，所以不用改 C 代码。验证方式：
+`build/generated_assets.bin` 里搜 `multinet_model`，命令条数应该跟配置一致。
+
+几个已知代价：
+
+- 多一个词就多一份误触发概率；三个词里都含「xiao ma」，喊「小马小马」时也可能先命中
+  「小马」——功能上没差别（都是唤醒），但发给服务端的唤醒词文本可能是短的。
+- MultiNet 是命令词模型，**不是**自由唤醒词：拼音要按音节空格分开（「你好，小马」→
+  `ni hao xiao ma`），标点不能进配置。
 
 两个后续要注意：
 

@@ -24,6 +24,8 @@ git clone https://github.com/78/xiaozhi-esp32.git
 cd xiaozhi-esp32
 git checkout 92d400d          # 补丁就是在这个提交上生成的
 git apply /path/to/keepalive.patch
+git apply /path/to/dashboard.patch
+git apply /path/to/wakewords.patch      # 多唤醒词，改的是 scripts/，不动固件代码
 # 板型、AEC、OTA、唤醒词的 menuconfig 见 docs/device-lichuang-s3.md
 idf.py build
 idf.py -p COM<x> flash
@@ -31,6 +33,27 @@ idf.py -p COM<x> flash
 
 刷之前记得先整片备份：`esptool read-flash 0x0 0x1000000 backup.bin`
 （2026-11-26 的备份在 `D:\esp\flash-backup\lichuang-s3-2026-11-26.bin`）。
+
+## 多唤醒词补丁（D44）
+
+上游一个 `CONFIG_CUSTOM_WAKE_WORD` 只放得下一个唤醒词，但固件运行时的
+`CustomWakeWord::Initialize` 本来就按 `index.json` 里的 `commands` 数组逐条
+`esp_mn_commands_add`，**支持多个**。缺的只是构建期：`scripts/build_default_assets.py`
+把它写死成一条。
+
+这个补丁让构建脚本按逗号拆：
+
+```text
+CONFIG_CUSTOM_WAKE_WORD="xiao ma,xiao ma xiao ma,ni hao xiao ma,xiao niu ma"
+CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小马,小马小马,你好小马,小牛马"
+```
+
+→ `generated_assets.bin` 的 `index.json` 里变成 4 条 `{"command","text","action":"wake"}`，
+设备喊中哪条就把哪条的 `text` 当唤醒词发给服务端。
+
+注意：它只改构建脚本，**不碰固件 C 代码**，所以不用重新验证整机行为；但多一个词就多
+一份误触发概率，阈值（`CONFIG_CUSTOM_WAKE_WORD_THRESHOLD`，默认 20）要真机调。
+
 
 ## 待机看板补丁（D85）
 
