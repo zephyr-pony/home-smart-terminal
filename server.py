@@ -1669,10 +1669,17 @@ async def device_ota(request: Request):
 
 @app.get("/xiaozhi/ota/")
 async def device_ota_probe():
-    """看一眼接口活着：只回地址，**不回令牌**（令牌只给带设备头的 POST）。"""
+    """看一眼接口活着：只报状态，**不回令牌**，也不猜地址。
+
+    上游这一条会把人话和 ws 地址打出来；我们少说一句——地址取决于设备从哪个
+    入口访问（Host 头），这里没有设备请求，编一个反而容易把端口看错。
+    """
     if not DEVICE_TOKEN:
         raise HTTPException(status_code=503, detail="设备语音入口未启用")
-    return {"ok": True, "websocket": _device_ws_url("")}
+    body = {"ok": True}
+    if DEVICE_WS_URL:
+        body["websocket"] = DEVICE_WS_URL
+    return body
 
 
 def _device_token_from(websocket):

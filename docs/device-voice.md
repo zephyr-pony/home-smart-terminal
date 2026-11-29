@@ -96,6 +96,9 @@ python scripts/xiaozhi_probe.py --token "$DEVICE_TOKEN" \
 首句时间和下行的字节数。**`DEVICE_STUB_TEXT` 只用于验协议**：它为空时服务端只回
 一条空 `stt`——识别没接上就不说话，别假装听懂了。
 
+> 改完 `.env` 要用 `docker compose up -d --force-recreate xiaoma`：`docker restart`
+> 不会重新读 `env_file`，新加的变量进不去（2026-11-29 踩到，表现为 OTA 一直 503）。
+
 ## 切过去之前必须过的判据
 
 1. 10 句固定音频，识别文本与现在（小智 + FunASR）一致 ≥ 9/10

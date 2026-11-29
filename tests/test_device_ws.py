@@ -141,8 +141,17 @@ def test_get_ota_does_not_leak_the_token(monkeypatch):
 
     body = client.get("/xiaozhi/ota/").json()
 
-    assert body["ok"] is True
-    assert "token" not in str(body)
+    assert body == {"ok": True}
+
+
+def test_get_ota_shows_explicit_url_only(monkeypatch):
+    """没显式配地址就别猜：这里没有设备请求，Host 头是 127.0.0.1。"""
+    _configure(monkeypatch, ws_url="ws://192.168.2.40:8208/xiaozhi/v1/")
+    client = TestClient(server.app)
+
+    body = client.get("/xiaozhi/ota/").json()
+
+    assert body["websocket"] == "ws://192.168.2.40:8208/xiaozhi/v1/"
 
 
 # ---------- WebSocket ----------
