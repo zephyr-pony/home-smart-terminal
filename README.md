@@ -421,6 +421,8 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `DEVICE_WS_URL` | 空 | 设备该连回来的 ws 地址；留空按 `Host` 头拼 |
 | `DEVICE_ASR_MODEL_DIR` | `$DATA_DIR/models/sense_voice` | 设备语音的 SenseVoice int8 模型目录；用 `scripts/fetch_asr_model.py` 下 |
 | `DEVICE_ASR_THREADS` | `2` | 设备语音识别线程数 |
+| `DEVICE_WAKE_WORDS` | `小马,小马小马,你好小马,小牛马` | 唤醒词文本（唤醒后设备先发这个词，别当成用户请求）；和固件配置对应 |
+| `DEVICE_WAKE_ACK` | `在呢，你说。` | 被叫醒时回一句；留空则安静待命 |
 | `MAX_TEXT_CHARS` | `2000` | 单次文本上限 |
 | `MAX_CLIENT_ID_CHARS` | `128` | 会话 ID 上限 |
 | `MAX_UPLOAD_BYTES` | `10485760` | WAV 上传上限 |

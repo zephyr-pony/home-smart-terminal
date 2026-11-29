@@ -82,7 +82,22 @@ Content-Type: application/json
 | ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件 | **已落地**（`adapters/device_ws.py`、`server.py`） |
 | ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`） |
 | ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发 | **已落地**（`adapters/device_audio.py`） |
-| ④ | 设备能力：MCP 工具透传（拍照、退出会话）、声纹透传、唤醒词文本处理 | 未做 |
+| ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`） | **部分落地**（2026-11-29）；MCP 透传（拍照）、声纹未做 |
+
+阶段④ 已做的两件（都不需要 MCP）：
+
+- **唤醒词文本**：设备醒来后先把命中的词发上来（`小马` / `小马小马` / …）。这是
+  「我在听」的信号，不能当命令丢给模型，否则它要回答「谁是小马」。现在比对
+  `DEVICE_WAKE_WORDS`（忽略标点），命中就回一句 `DEVICE_WAKE_ACK`，不进 agent。
+- **结束会话**：设备入口自己给模型一个 `handle_exit_intent` 工具（schema 在
+  `server.py` 的 `_DEVICE_EXIT_TOOL`）。模型调用时念完 `say_goodbye` 再下发
+  `{"type":"session","state":"idle"}` —— **不关连接**：待机保连是我们自己的补丁
+  换来的，关掉反而要等 5 秒重连，这段时间提醒会落到网页/推送。
+
+还没做：**MCP 透传（拍照）**。设备在 hello 里报 `features.mcp`，上游靠 MCP
+`tools/list` 拿到 `self.camera.take_photo`，调用后拿回图片再走视觉模型。自建之后
+这块要在会话层实现「调设备工具 → 等结果 → 再让模型组织回答」，比协议骨架复杂，
+单独一步做。
 
 阶段③ 的实现选择（走过弯路，别改）：
 

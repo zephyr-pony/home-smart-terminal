@@ -565,6 +565,12 @@ pytest tests -q
   `c_void_p` + `POINTER(c_int16)`，签名对、实测稳；编码一律走 ffmpeg。
 - 出声失败只降级成字幕（`_send_audio` 里 `except`），不能让一轮对话因此断掉；
   打断靠取消这一轮的任务，已经进内核缓冲的几帧（<0.5s）收不回来，这是正常的。
+- **唤醒词文本不是请求**（阶段④）：设备醒来后先发命中的词（`小马`…），比对
+  `DEVICE_WAKE_WORDS`（忽略标点）后只回一句 `DEVICE_WAKE_ACK`，**不进 agent**。
+  当成命令答会变成「谁是小马」。
+- **结束会话不关连接**：`handle_exit_intent` → 念完 `say_goodbye` → 下发
+  `{"type":"session","state":"idle"}`。关掉连接要等 5 秒重连，那段时间提醒会掉到
+  网页/推送；待机保连本来就是 D78 换来的，别退回去。
 - **别把 FunASR 装进设备链路**：同一个模型 PyTorch 版常驻 3.2GB，ONNX 版 413MB
   （2026-11-29 实测）。设备识别走 sherpa-onnx，`STT_ENABLED` 那条（FunASR，网页按住
   说话）是另一条链路，别混。

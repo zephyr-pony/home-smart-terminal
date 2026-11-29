@@ -61,10 +61,12 @@ class _BrokenASR:
 
 
 def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
-               ws_url=""):
+               ws_url="", wake_words="小马,小马小马,你好小马", wake_ack="在呢，你说。"):
     monkeypatch.setattr(server, "DEVICE_TOKEN", token)
     monkeypatch.setattr(server, "DEVICE_STUB_TEXT", stub)
     monkeypatch.setattr(server, "DEVICE_WS_URL", ws_url)
+    monkeypatch.setattr(server, "DEVICE_WAKE_WORDS", wake_words)
+    monkeypatch.setattr(server, "DEVICE_WAKE_ACK", wake_ack)
     fake = assistant if assistant is not None else FakeAssistant()
     monkeypatch.setattr(server, "assistant", fake)
     return fake
@@ -291,6 +293,71 @@ def test_transcriber_failure_does_not_break_the_session(monkeypatch):
 
     assert events[0]["type"] == "stt"
     assert again["type"] == "stt"
+
+
+def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):
+    """④：设备唤醒后把「小马」发上来，这是「我在听」，不是让模型回答「谁是小马」。"""
+    fake = _configure(monkeypatch, stub="小马")
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "在呢" in spoken
+    assert fake.calls == []  # 没进模型
+
+
+def test_wake_word_with_punctuation_still_matches(monkeypatch):
+    fake = _configure(monkeypatch, stub="小马小马？")
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        event = ws.receive_json()
+
+    assert event["type"] == "stt"
+    assert fake.calls == []
+
+
+def test_exit_intent_speaks_goodbye_then_goes_idle(monkeypatch):
+    """④：说「我睡了」→ 念完告别回待机（连接不关，提醒还能到）。"""
+
+    class ExitAssistant:
+        def __init__(self):
+            self.kwargs = None
+
+        def process_text(self, text, client_id=None, **kwargs):
+            self.kwargs = kwargs
+            return {
+                "type": "device_call", "reply": "",
+                "device_call": {
+                    "name": "handle_exit_intent",
+                    "arguments": {"say_goodbye": "好，晚安。"},
+                },
+            }
+
+    fake = _configure(monkeypatch, stub="我睡了", assistant=ExitAssistant())
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+        idle = ws.receive_json()
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "晚安" in spoken
+    assert idle["type"] == "session"
+    assert idle["state"] == "idle"
+    # 结束会话的工具有交给模型（不然它根本不知道能「结束」）
+    tools = fake.kwargs.get("extra_tools") or []
+    assert [tool["function"]["name"] for tool in tools] == ["handle_exit_intent"]
 
 
 def test_audio_frames_are_sent_between_tts_events(monkeypatch):

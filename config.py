@@ -151,6 +151,11 @@ DEVICE_ASR_MODEL_DIR = _get(
     "DEVICE_ASR_MODEL_DIR", os.path.join(DATA_DIR, "models", "sense_voice")
 )
 DEVICE_ASR_THREADS = _get_int("DEVICE_ASR_THREADS", 2)
+# 唤醒词文本（阶段④）：设备唤醒后把命中的那个词当第一条话发上来，
+# 不能当成用户请求丢给模型。逗号分隔，和固件 sdkconfig 里那几组对应。
+DEVICE_WAKE_WORDS = _get("DEVICE_WAKE_WORDS", "小马,小马小马,你好小马,小牛马")
+# 被叫醒时回一句（别太热情，也别让用户对着空气等）；留空就只是安静待命
+DEVICE_WAKE_ACK = _get("DEVICE_WAKE_ACK", "在呢，你说。")
 MAX_TEXT_CHARS = _get_int("MAX_TEXT_CHARS", 2000)
 MAX_CLIENT_ID_CHARS = _get_int("MAX_CLIENT_ID_CHARS", 128)
 MAX_UPLOAD_BYTES = _get_int("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)

@@ -43,6 +43,8 @@ from config import (
     DEVICE_ASR_THREADS,
     DEVICE_STUB_TEXT,
     DEVICE_TOKEN,
+    DEVICE_WAKE_ACK,
+    DEVICE_WAKE_WORDS,
     DEVICE_WS_URL,
     DIALOGUE_ENABLED,
     DIALOGUE_KEEP_DAYS,
@@ -1274,6 +1276,32 @@ async def _device_speak_audio(text):
         yield packet
 
 
+# 设备语音入口自己实现的「结束会话」工具（④）。小智那边由它自己的插件做；
+# 自建之后得我们把这个 schema 交给模型，模型一调就由会话层收尾（念完告别回待机）。
+# 别把整个 tools.py 搬过来——设备上的工具是设备的，本机工具走原本的注册表。
+_DEVICE_EXIT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "handle_exit_intent",
+        "description": (
+            "用户明确要结束这次对话时调用，比如「我睡了」「先这样」「去忙了」"
+            "「不用了」「没别的事了」；只是聊天里提到「再见」、或还在问事情时"
+            "不要调用。say_goodbye 用一句简短告别。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "say_goodbye": {
+                    "type": "string",
+                    "description": "一句简短的告别语",
+                },
+            },
+            "required": ["say_goodbye"],
+        },
+    },
+}
+
+
 # ---------- 请求模型 ----------
 
 class ChatRequest(BaseModel):
@@ -1553,7 +1581,6 @@ def _has_camera_tool(tools):
 # 让服务端自己执行。没有 `handle_exit_intent`，说「再见」之后服务端不会置
 # close_after_chat，设备就一直停在聆听中（2026-11-28 真机踩到）。
 _PASSTHROUGH_TOOL_NAMES = frozenset(("handle_exit_intent",))
-
 # 上游给这个工具的描述只有「当用户想结束对话时调用」，模型很少自己想到；
 # 补一句可判定的边界（仍是「什么时候能用」，不是关键词路由）。
 _EXIT_TOOL_HINT = (
@@ -1749,16 +1776,24 @@ async def device_voice_ws(websocket: WebSocket):
     client_id = "device:%s" % (device_id or "unknown")
 
     def ask(text):
-        return assistant.process_text(text, client_id)
+        return assistant.process_text(
+            text, client_id, extra_tools=[_DEVICE_EXIT_TOOL],
+        )
 
     transcribe = None
     if device_asr.available() and opus_codec.available():
         transcribe = _device_transcribe
     speak_audio = _device_speak_audio if opus_codec.available() else None
+    wake_words = [
+        word.strip()
+        for word in DEVICE_WAKE_WORDS.replace("，", ",").split(",")
+        if word.strip()
+    ]
 
     await DeviceSession(
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
         transcribe=transcribe, speak_audio=speak_audio,
+        wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
     ).run()
 
 

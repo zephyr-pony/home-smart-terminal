@@ -9,11 +9,11 @@
   ① 握手 / 状态机 / OTA 应答——用探针就能跑，不需要真机
   ② 识别：sherpa-onnx SenseVoice int8 + libopus 解码（`adapters/device_asr.py`、
      `adapters/opus_codec.py`）；`DEVICE_STUB_TEXT` 只在验协议时用
-  ③ 出声：edge-tts → ffmpeg 解 PCM → libopus 编 24k/60ms 帧（`adapters/device_audio.py`）
-  ④ 设备能力：MCP 工具透传（拍照、退出会话）、声纹、唤醒词文本
+  ③ 出声：edge-tts → ffmpeg 转 Ogg/Opus 24k/60ms（`adapters/device_audio.py`）
+  ④ 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、MCP 透传（拍照）
 
 没有模型/没有 libopus 时**不回话**：只回一条空 stt。宁可安静，也不假装听懂了。
-出声失败只降级成字幕（`_send_audio` 里 try），不要让一轮对话因此断掉。
+出声失败只降级成字幕，不要让一轮对话因此断掉。
 """
 import asyncio
 import json
@@ -90,7 +90,8 @@ class DeviceSession:
     """
 
     def __init__(self, websocket, ask, client_id="device:unknown",
-                 stub_text="", transcribe=None, speak_audio=None, log=None):
+                 stub_text="", transcribe=None, speak_audio=None,
+                 wake_words=(), wake_ack="", log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -99,6 +100,9 @@ class DeviceSession:
         self._transcribe = transcribe
         # speak_audio(text) → async iterator[bytes]（Opus 包）；None = 只发字幕
         self._speak_audio = speak_audio
+        # 唤醒词（阶段④）：设备唤醒后先把这个词发上来，当成命令去答就错了
+        self.wake_words = [word.strip() for word in (wake_words or ()) if word.strip()]
+        self.wake_ack = (wake_ack or "").strip()
         # 预合成并发闸门在 run() 里建：Python 3.9 的 Semaphore 构造时要拿事件循环
         self._audio_slots = None
         self.session_id = ""
@@ -255,6 +259,14 @@ class DeviceSession:
         await self._send({
             "type": "stt", "text": text, "session_id": self.session_id,
         })
+
+        # ④ 唤醒词：设备醒来后先把命中的词发上来（"小马"/"小马小马"…）。
+        # 这是「我在听」的信号，不是请求——当命令去答会变成「谁是小马」。
+        if self._is_wake_word(text):
+            if self.wake_ack:
+                await self._speak(self.wake_ack)
+            return
+
         try:
             result = await asyncio.to_thread(self._ask, text)
         except asyncio.CancelledError:
@@ -262,12 +274,41 @@ class DeviceSession:
         except Exception as exc:
             self.log.warning("设备一轮对话失败：%s", exc)
             result = {"reply": "我这边出了点问题，再说一遍？"}
-        reply = str((result or {}).get("reply") or "").strip()
-        if (result or {}).get("type") == "device_call":
-            # ④ 阶段：这里要按 MCP 协议把工具调用发给设备
+        result = result or {}
+        reply = str(result.get("reply") or "").strip()
+        if result.get("type") == "device_call":
+            call = result.get("device_call") or {}
+            if str(call.get("name") or "") in ("handle_exit_intent",):
+                # 结束会话：把告别念完再回待机（连着 WebSocket，提醒照样能到）
+                arguments = call.get("arguments") or {}
+                goodbye = str(arguments.get("say_goodbye") or "").strip() \
+                    or "好，先这样，有事叫我。"
+                seconds = await self._speak(goodbye)
+                await asyncio.sleep(min(seconds + 0.4, 12))
+                await self._send({
+                    "type": "session", "state": "idle",
+                    "session_id": self.session_id,
+                })
+                return
+            # ④ 剩下的设备能力（拍照等）还没接：如实说，别假装拍了
             reply = reply or "这个得设备自己来做，我还没接上。"
         if reply:
             await self._speak(reply)
+
+    def _is_wake_word(self, text):
+        if not self.wake_words:
+            return False
+
+        def normalize(value):
+            return "".join(
+                char for char in str(value or "")
+                if char.strip() and char not in "，。！？、,.!?~～ "
+            )
+
+        spoken = normalize(text)
+        if not spoken:
+            return False
+        return any(normalize(word) == spoken for word in self.wake_words)
 
     async def _speak(self, text):
         """按句下发播报：字幕逐句，音频跟着每句走。
@@ -286,6 +327,7 @@ class DeviceSession:
         })
         sentences = split_sentences(text)
         tasks = []
+        duration = 0.0
         try:
             for sentence in sentences:
                 tasks.append(asyncio.ensure_future(self._render(sentence)))
@@ -295,8 +337,10 @@ class DeviceSession:
                     "type": "tts", "state": "sentence_start", "text": sentence,
                     "session_id": self.session_id,
                 })
-                for packet in await self._await_audio(task):
+                packets = await self._await_audio(task)
+                for packet in packets:
                     await self.websocket.send_bytes(packet)
+                duration += len(packets) * FRAME_MS / 1000.0
         finally:
             for task in tasks:
                 if not task.done():
@@ -304,6 +348,7 @@ class DeviceSession:
         await self._send({
             "type": "tts", "state": "stop", "session_id": self.session_id,
         })
+        return duration
 
     async def _await_audio(self, task):
         """等这一句的包；超时/失败都退化成「只发字幕」，不拖住整轮。"""
