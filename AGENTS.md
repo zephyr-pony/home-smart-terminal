@@ -234,10 +234,14 @@ pytest tests -q
 - 提案记录在 `proposals` 表，带 `idempotency_key`；`PROPOSAL_DEDUPE_SECONDS` 内相同内容自动去重。
 - 新增写工具也应走 `ProposalService`，为后续确认、审计和回滚留位置。
 - 同名物品在 `ProposalService.add_item` 里合并：带新日期就更新到期日（清 `reminded_at`、状态退回 `active`），不带日期就保留原值，避免清单出现两条同名物品、提醒两次。
-- 同名任务**没办完时也合并成改期**（D92）：`ProposalService.add_task` 认出同名、无实体、非周期、
-  状态还是 `pending` / `reminded` 的那条，用 `Tasks.postpone` 改到新时间（保留原时刻、
-  清 `reminded_at`、状态退回 `pending`），提醒方式跟着这次说的走；返回给模型的话里要写
-  「原来那条…改到…」，让它讲清楚不是新建。已办完的、周期任务、挂了实体的都不合并。
+- 同名任务**没办完、这次又要换时间时先问一句**（D94）：`task_add` 执行前由
+  `ProposalService.task_reschedule_conflict` 认出同名、无实体、非周期、还是
+  `pending` / `reminded` 的那条，agent loop 抛 `ConfirmationRequired`
+  （`action_type=task_reschedule`），问「原来那条（11月26日）我把它挪到明天下午三点，
+  还是另记一条？」。回答后才动：「改那条」走 `Tasks.postpone`（保留原时刻、清
+  `reminded_at`、状态退回 `pending`，提醒方式按这次说的）；「另记一条」原任务不动、
+  新建一条；「算了」什么都不改。已办完的、周期任务、挂了实体的不追问。没有确认流程的
+  调用方（直接调 `ProposalService.add_task`）仍走合并兜底。
   起因是「交电费」隔三天说了两次，看板上出现两行、提醒两遍（2026-11-29）。
 - `Facts.store` 同一「主体 + 属性」再次保存会把旧行标 `valid_to`、新行记 `valid_from`，返回值带 `replaced`；检索默认只返回当前有效的，看历史用 `include_history=True` / `history()`。不要改回直接覆盖（丢历史）或只插新行（模型会拿到过期值）。
 - `Facts.search` 的 `query` 会拆成二字组、逐词 AND 匹配「主体+属性+值」拼接文本（D46）：整串连续子串的要求太脆，「水费户号」跨 subject/predicate 就查不到。拆词不放松到「命中任一」，否则「自己家电费户号」会把水费那条也捞出来。

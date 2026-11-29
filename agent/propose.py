@@ -11,6 +11,24 @@ from agent import wording
 from config import PROPOSAL_DEDUPE_SECONDS
 
 
+def _effective_due(due_at, old_due):
+    """按 `Tasks.postpone` 的口径算改期后的时间：只给日期时保留原时刻。
+
+    返回 (新时间, 原时间)；任一解析不出来时新时间为 None（调用方当作「没有冲突」）。
+    """
+    try:
+        new = datetime.fromisoformat(str(due_at))
+        old = datetime.fromisoformat(str(old_due)) if old_due else None
+    except (TypeError, ValueError):
+        return None, None
+    if "T" not in str(due_at) and old is not None:
+        new = new.replace(
+            hour=old.hour, minute=old.minute, second=old.second,
+            microsecond=old.microsecond,
+        )
+    return new, old
+
+
 class ProposalService:
     def __init__(self, store, memory, items, tasks=None, facts=None):
         self.store = store
@@ -146,6 +164,37 @@ class ProposalService:
     def _task_name_key(title):
         """比名字时忽略空格和大小写：语音识别出来的「交 电费」也是同一件事。"""
         return "".join(str(title or "").split()).casefold()
+
+    def task_reschedule_conflict(self, title, due_at, recur="", type="custom",
+                                 mode="timely"):
+        """同名任务还没办完、这次又要换个时间：返回要确认的内容，不动库（D94）。
+
+        agent loop 先拿它问一句「改原来那条，还是另记一条」，回答后才动；
+        没有确认流程的调用方走 `add_task` 里的合并兜底。
+        """
+        if self.tasks is None or not due_at:
+            return None
+        recur = str(recur or "").strip()
+        existing = self._open_same_task(title, recur)
+        if existing is None:
+            return None
+        new_due, old_due = _effective_due(due_at, existing.get("due_at"))
+        if new_due is None or new_due == old_due:
+            return None
+        return {
+            "task_id": existing["id"],
+            "title": existing.get("title") or str(title or "").strip(),
+            "old_due": existing.get("due_at"),
+            "due_at": new_due.isoformat(),
+            "mode": str(mode or "").strip() or "timely",
+            "new_task": {
+                "title": str(title or "").strip(),
+                "due_at": new_due.isoformat(),
+                "type": str(type or "custom").strip(),
+                "recur": recur,
+                "mode": str(mode or "").strip() or "timely",
+            },
+        }
 
     def _open_same_task(self, title, recur):
         """同名的、还没办完的一次性任务；没有就返回 None。"""

@@ -264,6 +264,43 @@ def test_task_add_recurring_does_not_merge():
     assert len(service.tasks.list_all()) == 2
 
 
+def test_task_conflict_payload_keeps_original_clock():
+    """改期前先问一句用到的内容：新时间沿用原时刻，方便直接复述。"""
+    service, _ = make_task_service()
+    task = service.tasks.add("交电费", "2026-11-26T15:00:00", "bill")
+
+    conflict = service.task_reschedule_conflict("交电费", "2026-11-29", "", "bill")
+
+    assert conflict is not None
+    assert conflict["task_id"] == task["id"]
+    assert conflict["old_due"] == "2026-11-26T15:00:00"
+    assert conflict["due_at"] == "2026-11-29T15:00:00"
+    assert conflict["new_task"]["due_at"] == "2026-11-29T15:00:00"
+
+
+def test_task_conflict_is_none_when_nothing_changes():
+    service, _ = make_task_service()
+    service.tasks.add("交电费", "2026-11-29T15:00:00", "bill")
+
+    assert service.task_reschedule_conflict("交电费", "2026-11-29") is None
+    assert service.task_reschedule_conflict("交电费", None) is None
+
+
+def test_task_conflict_ignores_finished_task():
+    service, _ = make_task_service()
+    old = service.tasks.add("交电费", "2026-11-26", "bill")
+    service.tasks.complete(old["id"])
+
+    assert service.task_reschedule_conflict("交电费", "2026-11-29") is None
+
+
+def test_task_conflict_ignores_recurring_task():
+    service, _ = make_task_service()
+    service.tasks.add("交电费", "2026-11-26", "bill", recur="monthly")
+
+    assert service.task_reschedule_conflict("交电费", "2026-11-29") is None
+
+
 def test_task_add_different_titles_stay_separate():
     service, _ = make_task_service()
     service.tasks.add("交电费", "2026-11-26", "bill")

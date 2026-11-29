@@ -187,7 +187,7 @@ class Assistant:
         )
         # 删除等高风险动作先确认
         self.confirmations = ConfirmationManager(
-            self.clarifier.store, self.memory, self.items
+            self.clarifier.store, self.memory, self.items, tasks=self.tasks
         )
         # 设备主动提醒：滤芯余量、故障码、盯住的事件（去重状态存在 agent.db）
         self.home_watch = build_home_watch(self.home, self.clarifier.store)
@@ -1356,6 +1356,20 @@ class Assistant:
                             conversation_id, "print_file", payload, question, user_text
                         )
                         raise ConfirmationRequired(question, pending)
+                    # 同名任务还没办完、这次又要换时间：先问一句「改原来那条，还是另记一条」（D94）
+                    if name == "task_add":
+                        conflict = self.proposals.task_reschedule_conflict(
+                            args.get("title"), args.get("due_at"),
+                            args.get("recur"), args.get("type"), args.get("mode"),
+                        )
+                        if conflict:
+                            question = wording.reschedule_question(conflict)
+                            conversation_id = (client_id or "cli").strip()
+                            pending = self.confirmations.request(
+                                conversation_id, "task_reschedule", conflict,
+                                question, user_text,
+                            )
+                            raise ConfirmationRequired(question, pending)
                     # 画像（D59）：模型推断的偏好永远先问一句，
                     # 不跟 CONFIRM_WRITE_ACTIONS 走——用户的事后否认不能靠配置开关。
                     if name == "profile_set":

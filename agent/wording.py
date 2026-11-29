@@ -251,6 +251,20 @@ def print_question(args, user_text=None):
     )
 
 
+def reschedule_question(payload):
+    """同名任务要改期时先问一句：改原来那条，还是另记一条（D94）。
+
+    不替用户决定——同名的两笔账单本来就分不出来，改错了比多问一句糟。
+    """
+    payload = payload or {}
+    title = str(payload.get("title") or "这件事").strip()
+    old = speak_datetime(payload.get("old_due")) or "之前定的时间"
+    new = speak_datetime(payload.get("due_at")) or "新时间"
+    return "「%s」原来那条还没办（%s），我把它挪到%s，还是另记一条？" % (
+        title, old, new,
+    )
+
+
 def shell_question(command, reason, limit=140):
     """危险命令的确认句：把命令原样念出来，不概括。
 

@@ -48,10 +48,11 @@ class ConfirmationRequired(Exception):
 
 class ConfirmationManager:
     def __init__(self, store, memory, items, ttl_seconds=PENDING_ACTION_TTL_SECONDS,
-                 tool_runner=None, print_runner=None):
+                 tool_runner=None, print_runner=None, tasks=None):
         self.store = store
         self.memory = memory
         self.items = items
+        self.tasks = tasks
         self.ttl_seconds = ttl_seconds
         # 写操作确认需要回放工具调用；由 Assistant 注入，避免 agent 层依赖 tools
         self.tool_runner = tool_runner
@@ -86,6 +87,11 @@ class ConfirmationManager:
     def handle(self, pending, text):
         normalized = normalize_text(text)
 
+        # 同名任务改期（D94）：问的是「改原来那条，还是另记一条」，
+        # 不是普通的是/否，所以单独走一条分支。
+        if pending.get("action_type") == "task_reschedule":
+            return self._handle_reschedule(pending, text)
+
         if any(word in normalized for word in NO_WORDS):
             self.store.record_proposal(
                 pending.get("action_type") or "confirm",
@@ -111,6 +117,111 @@ class ConfirmationManager:
             return result
 
         return {"kind": "reask", "reply": pending["question"]}
+
+    # 「另记一条」的说法；先于取消词判断——「不是」在这里是「不是同一件事」，
+    # 而 NO_WORDS 里的「不」会把它当取消。
+    _NEW_TASK_WORDS = (
+        "另", "新的", "新记", "两条", "分开", "不是", "不一样", "单独", "再加",
+    )
+    # 「改那条」「挪过去」这类回答也算同意改期（YES_WORDS 里没有「改」）
+    _MOVE_WORDS = ("改", "挪", "原来那条", "那条")
+
+    def _handle_reschedule(self, pending, text):
+        """同名任务改期：改原来那条 / 另记一条 / 算了，三选一（D94）。"""
+        normalized = normalize_text(text)
+        payload = pending.get("payload") or {}
+
+        if any(word in normalized for word in self._NEW_TASK_WORDS):
+            return self._create_alongside(pending, payload)
+        if any(word in normalized for word in NO_WORDS):
+            self.store.record_proposal(
+                "task_reschedule", payload, "cancelled", "用户没让改"
+            )
+            self.store.clear_pending(pending["id"])
+            return {"kind": "cancelled", "reply": "好，那就不动了。"}
+        if any(word in normalized for word in self._MOVE_WORDS) \
+                or any(word in normalized for word in YES_WORDS):
+            return self._apply_reschedule(pending, payload)
+        return {"kind": "reask", "reply": pending["question"]}
+
+    def _apply_reschedule(self, pending, payload):
+        """确认之后把原来那条改到新时间；时刻和提醒方式都按这次说的来。"""
+        if self.tasks is None:
+            self.store.clear_pending(pending["id"])
+            return {
+                "kind": "done", "type": "chat", "domain": "tasks",
+                "action": "error", "reply": "任务模块没启用，没改。",
+            }
+        try:
+            updated = self.tasks.postpone(
+                payload.get("task_id"), due_at=payload.get("due_at")
+            )
+        except ValueError as exc:
+            self.store.clear_pending(pending["id"])
+            return {
+                "kind": "done", "type": "chat", "domain": "tasks",
+                "action": "error", "reply": "改期失败：%s" % exc,
+            }
+        if updated is None:
+            self.store.clear_pending(pending["id"])
+            return {
+                "kind": "done", "type": "chat", "domain": "tasks",
+                "action": "reschedule",
+                "reply": "那条提醒已经办掉或取消了，我没动它。",
+            }
+
+        mode = payload.get("mode")
+        if mode and mode != updated.get("mode"):
+            try:
+                self.tasks.update(updated["id"], mode=mode)
+            except ValueError:
+                pass
+
+        reply = "已把「%s」挪到%s。" % (
+            updated.get("title") or payload.get("title") or "这件事",
+            wording.speak_datetime(updated.get("due_at")) or "新时间",
+        )
+        self.store.record_proposal("task_reschedule", payload, "committed", reply)
+        self.store.clear_pending(pending["id"])
+        return {
+            "kind": "done", "type": "record", "domain": "tasks",
+            "action": "reschedule", "reply": reply,
+        }
+
+    def _create_alongside(self, pending, payload):
+        """用户说「另记一条」：原任务不动，新建一条。"""
+        new_task = payload.get("new_task") or {}
+        if self.tasks is None:
+            self.store.clear_pending(pending["id"])
+            return {
+                "kind": "done", "type": "chat", "domain": "tasks",
+                "action": "error", "reply": "任务模块没启用，没记。",
+            }
+        try:
+            task = self.tasks.add(
+                new_task.get("title"),
+                new_task.get("due_at"),
+                new_task.get("type") or "custom",
+                recur=new_task.get("recur") or "",
+                mode=new_task.get("mode") or "timely",
+            )
+        except ValueError as exc:
+            self.store.clear_pending(pending["id"])
+            return {
+                "kind": "done", "type": "chat", "domain": "tasks",
+                "action": "error", "reply": "没记成：%s" % exc,
+            }
+
+        reply = "另记了一条：「%s」，%s。" % (
+            task["title"],
+            wording.speak_datetime(task.get("due_at")) or "时间未定",
+        )
+        self.store.record_proposal("task_reschedule", payload, "committed", reply)
+        self.store.clear_pending(pending["id"])
+        return {
+            "kind": "done", "type": "record", "domain": "tasks",
+            "action": "create", "reply": reply,
+        }
 
     def _execute(self, pending):
         action_type = pending.get("action_type")
