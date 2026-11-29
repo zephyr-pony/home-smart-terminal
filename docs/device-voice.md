@@ -95,6 +95,14 @@ docker exec xiaoma python3 /app/scripts/fetch_asr_model.py   # 228MB，1GB 的�
 
 实测（Xeon E-2224，2026-11-29）：int8 模型 228MB、载入后常驻 **413MB**、4 秒音频
 **0.11s**（RTF 0.027）；同一个模型走 PyTorch/FunASR 是 3.2GB、0.20s。
+容器里真跑的观感（探针 → 真语音 → 真模型）：
+
+```
+第一次「我有哪些提醒」   识别 1090 ms（含载模型）
+之后「今天天气怎么样」   识别  101 ms
+之后「冰箱里还有几个鸡蛋」 识别  120 ms
+容器 anon：80 MB（未载模型）→ 389 MB（载入后）
+```
 
 阶段 ① 的验证方式（不需要真机）：
 
@@ -105,8 +113,11 @@ python scripts/xiaozhi_probe.py --token "$DEVICE_TOKEN" \
 ```
 
 探针会合成一句人话（`/api/tts` + ffmpeg 转 Opus）、按协议推上去、打印识别文本、
-首句时间和下行的字节数。**`DEVICE_STUB_TEXT` 只用于验协议**：它为空时服务端只回
-一条空 `stt`——识别没接上就不说话，别假装听懂了。
+首句时间和下行的字节数。阶段②之后这条路径就是**真识别**了；`DEVICE_STUB_TEXT`
+只在想单独验协议（跳过识别）时设置——设了它，识别就不跑。
+
+> 探针跑的是真 `Assistant`：问句会被真正执行（写库、改任务都算数）。验链路请用
+> 只读问句（「我有哪些提醒」「今天天气怎么样」），别拿它在生产库上造数据。
 
 > 改完 `.env` 要用 `docker compose up -d --force-recreate xiaoma`：`docker restart`
 > 不会重新读 `env_file`，新加的变量进不去（2026-11-29 踩到，表现为 OTA 一直 503）。
