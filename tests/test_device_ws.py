@@ -79,10 +79,12 @@ class _FakeWebSocket:
 
     def __init__(self):
         self.sent = []
+        self.sent_at = []
         self.audio = []
 
     async def send_text(self, text):
         self.sent.append(json.loads(text))
+        self.sent_at.append(time.monotonic())
 
     async def send_bytes(self, packet):
         self.audio.append(packet)
@@ -537,6 +539,37 @@ def test_only_real_characters_count_as_heard_text():
     assert not device_ws_module._has_content("。")
     assert not device_ws_module._has_content("，。？！ …")
     assert not device_ws_module._has_content("   ")
+
+
+def test_tts_stop_waits_until_the_audio_is_almost_done():
+    """发完包就发 tts stop 会把最后一句砍掉（真机：说一半停了）：
+    设备收到 stop 就从「说话中」切「聆听中」。"""
+    websocket = _FakeWebSocket()
+
+    async def audio(sentence):
+        for _ in range(10):
+            yield b"\x09"
+
+    session = device_ws_module.DeviceSession(
+        websocket, lambda text: {"reply": ""}, speak_audio=audio,
+    )
+    session.session_id = "s"
+
+    started = time.monotonic()
+    asyncio.run(_speak_and_close(session, "你好。"))
+    elapsed = time.monotonic() - started
+
+    expected = 10 * device_ws_module.FRAME_MS / 1000.0 \
+        + device_ws_module.TTS_STOP_MARGIN_SECONDS
+    assert elapsed >= expected - 0.1
+    assert websocket.sent[-1]["type"] == "tts"
+    assert websocket.sent[-1]["state"] == "stop"
+
+
+async def _speak_and_close(session, text):
+    await session._speak(text)
+    if session._idle_task is not None:
+        session._idle_task.cancel()
 
 
 def test_reminder_is_spoken_then_the_device_goes_back_to_standby():

@@ -50,6 +50,9 @@ HEARTBEAT_QUIET_SECONDS = 30
 # realtime 模式下没有 VAD 时的兜底：攒够这么久就先识别这一轮（会切碎长句，
 # 但比「用户说完了设备一直不说话」强）。正常情况都该带上 silero VAD。
 REALTIME_FALLBACK_MS = 8000
+# 最后一个 Opus 包发出去到 `tts stop` 之间留的余量：设备要缓冲、要起播，
+# stop 早到一点就会把最后一句砍掉。0.35 秒够补这个差。
+TTS_STOP_MARGIN_SECONDS = 0.35
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
@@ -329,19 +332,30 @@ class DeviceSession:
             self._dropped_frames = 0
             if self._endpointer is not None:
                 self._endpointer.reset()
-            seconds = await self._speak(text)
-            # 包发完不等于念完：等设备把缓冲的音频放完再回待机
-            await asyncio.sleep(min(seconds + 0.4, 15))
-            await self._send({
-                "type": "session", "state": "idle",
-                "session_id": self.session_id,
-            })
+            # `_speak` 返回时音频已经放完了（它自己等到快放完才发 tts stop）
+            await self._speak(text)
+            await self._go_standby()
         finally:
             self._speaking = False
             self._frames = []
             if self._endpointer is not None:
                 self._endpointer.reset()
             self._touch()
+
+    async def _go_standby(self):
+        """让设备回待机（麦克风关、连接留）。
+
+        设备是收到 `tts stop` 才从「说话中」切「聆听中」的，而 `session idle` 只在
+        聆听态才认。所以等它切过去再发，别在它还在说话时白发一条。
+        """
+        if self._closed:
+            return
+        await asyncio.sleep(0.5)
+        if self._closed:
+            return
+        await self._send({
+            "type": "session", "state": "idle", "session_id": self.session_id,
+        })
 
     def _start_wake_ack(self, heard):
         """唤醒应答。不能建成「一轮」：设备紧接着发 listen start，会被取消掉。"""
@@ -543,12 +557,8 @@ class DeviceSession:
                 arguments = call.get("arguments") or {}
                 goodbye = str(arguments.get("say_goodbye") or "").strip() \
                     or "好，先这样，有事叫我。"
-                seconds = await self._speak(goodbye)
-                await asyncio.sleep(min(seconds + 0.4, 12))
-                await self._send({
-                    "type": "session", "state": "idle",
-                    "session_id": self.session_id,
-                })
+                await self._speak(goodbye)
+                await self._go_standby()
                 return
             # ④ 剩下的设备能力（拍照等）还没接：如实说，别假装拍了
             reply = reply or "这个得设备自己来做，我还没接上。"
@@ -577,6 +587,10 @@ class DeviceSession:
         四句话串行合成就是 10 秒，设备在句与句之间会明显空等。这里按句并行
         预合成（最多 `AUDIO_PREFETCH` 句同时在合成），但**下发顺序不变**——
         设备听到的仍然是原句序。
+
+        **`tts stop` 要等音频快放完才发**：设备收到它就切「聆听中」，还压在缓冲里
+        的音频会被丢掉。本机局域网发得比播放快得多，发完就发 stop 等于把最后一句
+        砍掉（2026-11-29 真机：用户听到「说一半停了」）。
         """
         await self._send({
             "type": "llm", "emotion": "neutral", "text": text,
@@ -588,6 +602,7 @@ class DeviceSession:
         sentences = split_sentences(text)
         tasks = []
         duration = 0.0
+        playing_since = None
         try:
             for sentence in sentences:
                 tasks.append(asyncio.ensure_future(self._render(sentence)))
@@ -599,12 +614,20 @@ class DeviceSession:
                 })
                 packets = await self._await_audio(task)
                 for packet in packets:
+                    if playing_since is None:
+                        playing_since = time.monotonic()
                     await self.websocket.send_bytes(packet)
                 duration += len(packets) * FRAME_MS / 1000.0
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
+        if playing_since is not None:
+            # 已经放掉的时间不算，剩下的等它放完；多留一点余量给设备缓冲
+            remaining = duration + TTS_STOP_MARGIN_SECONDS \
+                - (time.monotonic() - playing_since)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
         await self._send({
             "type": "tts", "state": "stop", "session_id": self.session_id,
         })
