@@ -544,6 +544,21 @@ pytest tests -q
 - `MCP_TOKEN` 为空时接入点整体关闭；令牌走查询参数，因为小智的连接 URL 就这么带。协议形状以 `docs/xiaozhi-mcp.md` 为准，改了要同步 `scripts/mcp_probe.py`。
 - 小智会把配置里的 `/mcp/` 自动改写成 `/call/`；`server.py` 把 `/mcp_endpoint/mcp/` 与 `/mcp_endpoint/call/` 都指向同一个处理器，别删别名。
 
+### 设备语音自建（D96）
+
+- 目标是替掉小智服务端的语音管线（常驻 3.0GB、镜像 10.8GB），**不是**重写固件：
+  ESP32 仍跑小智固件，我们只把 OTA 应答里的地址指过来。协议形状以
+  `scripts/xiaozhi_probe.py`（可执行的客户端）和 `docs/device-voice.md` 为准。
+- 入口：`POST /xiaozhi/ota/`（设备拿 ws 地址和令牌）+ `WS /xiaozhi/v1/`。
+  `DEVICE_TOKEN` 为空时两个都关闭，和 `MCP_TOKEN` 同一条原则：能直接让设备说话的
+  入口不能默认对外。令牌只在 OTA 应答体里，不写日志。
+- **识别没接上就不许说话**：`DEVICE_STUB_TEXT` 只用于验协议，为空时只回一条空 `stt`。
+  协议骨架能跑 ≠ 语音链路能跑，别在文档或回话里说成「已经能语音」。
+- 分阶段：①协议/状态机（已落地，`adapters/device_ws.py`）②sherpa-onnx + silero
+  ③TTS→24k Opus 帧 ④MCP 透传（拍照/退出）与声纹。VAD/ASR 放 `adapters/`，
+  别塞进 `assistant` 的编排里。
+- 切换和回退都靠 OTA 应答里的地址：设备指回小智 8403 就回到原栈，不用重刷固件。
+
 ### 设备待机屏（D85）
 
 - 待机时设备显示时间/日期/农历/天气/今天最急的两件事，数据由固件每 5 分钟从 `GET /api/display` 拉（请求头 `X-Display-Token`）。这是**只读**接口，用单独的 `DISPLAY_TOKEN`；别把 `API_TOKEN` 编进固件，设备丢了最多泄露「今天有什么事」。

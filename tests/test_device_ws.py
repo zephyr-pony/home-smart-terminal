@@ -1,0 +1,235 @@
+"""设备语音协议（D96）：OTA 应答、握手、一轮假对话、打断。
+
+不需要真机：协议形状以 `scripts/xiaozhi_probe.py` 为准，这里用 TestClient 当设备。
+"""
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+import server
+from adapters.device_ws import ota_payload, split_sentences
+
+
+class FakeAssistant:
+    def __init__(self, reply="好，明天下午三点提醒你交电费。"):
+        self.reply = reply
+        self.calls = []
+
+    def process_text(self, text, client_id=None, **kwargs):
+        self.calls.append((text, client_id))
+        return {"type": "record", "reply": self.reply, "used_tools": ["task_add"]}
+
+
+class SlowAssistant:
+    """卡在这一轮里，用来验证打断：说不完就该停下，不能继续往下念。"""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.calls = []
+
+    def process_text(self, text, client_id=None, **kwargs):
+        self.calls.append((text, client_id))
+        self.release.wait(5)
+        return {"type": "chat", "reply": "这句不该念出来。"}
+
+
+def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
+               ws_url=""):
+    monkeypatch.setattr(server, "DEVICE_TOKEN", token)
+    monkeypatch.setattr(server, "DEVICE_STUB_TEXT", stub)
+    monkeypatch.setattr(server, "DEVICE_WS_URL", ws_url)
+    fake = assistant if assistant is not None else FakeAssistant()
+    monkeypatch.setattr(server, "assistant", fake)
+    return fake
+
+
+def _device_headers(token="dev-token"):
+    headers = {"device-id": "aa:bb:cc:dd:ee:ff", "protocol-version": "1"}
+    if token:
+        headers["authorization"] = "Bearer " + token
+    return headers
+
+
+def _hello(ws):
+    ws.send_json({
+        "type": "hello", "version": 1, "transport": "websocket",
+        "audio_params": {
+            "format": "opus", "sample_rate": 16000,
+            "channels": 1, "frame_duration": 60,
+        },
+    })
+    return ws.receive_json()
+
+
+def _events_until_tts_stop(ws, limit=20):
+    events = []
+    for _ in range(limit):
+        event = ws.receive_json()
+        events.append(event)
+        if event.get("type") == "tts" and event.get("state") == "stop":
+            break
+    return events
+
+
+# ---------- 纯函数 ----------
+
+def test_ota_payload_echoes_device_version_and_leaves_url_empty():
+    payload = ota_payload("ws://192.168.2.40:8208/xiaozhi/v1/", "tok",
+                          device_version="1.6.2", now_ms=1000)
+
+    assert payload["firmware"] == {"version": "1.6.2", "url": ""}
+    assert payload["websocket"] == {
+        "url": "ws://192.168.2.40:8208/xiaozhi/v1/", "token": "tok",
+    }
+    assert payload["server_time"] == {"timestamp": 1000, "timezone_offset": 480}
+
+
+def test_ota_payload_without_version_keeps_a_placeholder():
+    """设备没报版本时不能回空串：固件会当成「服务端版本更旧」处理。"""
+    assert ota_payload("ws://x/y", "tok")["firmware"]["version"] == "1.0.0"
+
+
+def test_split_sentences_breaks_on_punctuation_and_long_runs():
+    assert split_sentences("好。明天下午三点。") == ["好。", "明天下午三点。"]
+    assert split_sentences("") == []
+    long = "啊" * 70
+    assert [len(part) for part in split_sentences(long)] == [60, 10]
+
+
+# ---------- OTA 接口 ----------
+
+def test_ota_answers_with_websocket_url_and_token(monkeypatch):
+    _configure(monkeypatch)
+    client = TestClient(server.app)
+
+    response = client.post(
+        "/xiaozhi/ota/",
+        headers={"device-version": "1.6.2", "device-id": "aa:bb"},
+        json={"application": {"version": "1.6.2"}},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    # 地址按设备访问我们时的 Host 头拼：局域网直连不用配置
+    assert body["websocket"]["url"] == "ws://testserver/xiaozhi/v1/"
+    assert body["websocket"]["token"] == "dev-token"
+    assert body["firmware"]["version"] == "1.6.2"
+
+
+def test_ota_uses_explicit_ws_url_when_configured(monkeypatch):
+    _configure(monkeypatch, ws_url="ws://192.168.2.40:8208/xiaozhi/v1/")
+    client = TestClient(server.app)
+
+    body = client.post("/xiaozhi/ota/", json={}).json()
+
+    assert body["websocket"]["url"] == "ws://192.168.2.40:8208/xiaozhi/v1/"
+
+
+def test_ota_is_closed_without_token(monkeypatch):
+    _configure(monkeypatch, token="")
+    client = TestClient(server.app)
+
+    assert client.post("/xiaozhi/ota/", json={}).status_code == 503
+    assert client.get("/xiaozhi/ota/").status_code == 503
+
+
+def test_get_ota_does_not_leak_the_token(monkeypatch):
+    _configure(monkeypatch)
+    client = TestClient(server.app)
+
+    body = client.get("/xiaozhi/ota/").json()
+
+    assert body["ok"] is True
+    assert "token" not in str(body)
+
+
+# ---------- WebSocket ----------
+
+def test_handshake_answers_with_downlink_audio_params(monkeypatch):
+    _configure(monkeypatch)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        hello = _hello(ws)
+
+    assert hello["type"] == "hello"
+    assert hello["transport"] == "websocket"
+    assert hello["session_id"]
+    assert hello["audio_params"]["sample_rate"] == 24000
+    assert hello["audio_params"]["frame_duration"] == 60
+
+
+def test_one_turn_streams_stt_then_tts(monkeypatch):
+    fake = _configure(monkeypatch, stub="明天提醒我交电费")
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+
+    kinds = [(event["type"], event.get("state")) for event in events]
+    assert ("stt", None) in kinds
+    assert ("tts", "start") in kinds
+    assert ("tts", "sentence_start") in kinds
+    assert kinds[-1] == ("tts", "stop")
+
+    stt = [event for event in events if event["type"] == "stt"][0]
+    assert stt["text"] == "明天提醒我交电费"
+    assert fake.calls == [("明天提醒我交电费", "device:aa:bb:cc:dd:ee:ff")]
+
+
+def test_without_a_stub_it_stays_silent(monkeypatch):
+    """识别还没接上：回一条空 stt，不许假装听懂。"""
+    fake = _configure(monkeypatch, stub="")
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        event = ws.receive_json()
+
+    assert event["type"] == "stt"
+    assert event["text"] == ""
+    assert fake.calls == []
+
+
+def test_abort_stops_the_turn_before_the_reply_is_spoken(monkeypatch):
+    slow = SlowAssistant()
+    _configure(monkeypatch, stub="讲个很长的故事", assistant=slow)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        assert ws.receive_json()["type"] == "stt"
+        ws.send_json({"type": "abort", "session_id": session_id})
+        event = ws.receive_json()
+        slow.release.set()
+
+    assert event["type"] == "tts"
+    assert event["state"] == "stop"
+
+
+def test_wrong_token_is_rejected(monkeypatch):
+    _configure(monkeypatch)
+    client = TestClient(server.app)
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            "/xiaozhi/v1/", headers=_device_headers(token="wrong")
+        ) as ws:
+            ws.receive_json()
+
+
+def test_ws_is_closed_when_device_features_are_disabled(monkeypatch):
+    _configure(monkeypatch, token="")
+    client = TestClient(server.app)
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/xiaozhi/v1/") as ws:
+            ws.receive_json()

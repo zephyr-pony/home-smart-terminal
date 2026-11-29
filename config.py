@@ -137,6 +137,14 @@ MCP_TOKEN = _get("MCP_TOKEN", "")
 # 设备待机屏只读接口（时间/天气/今天待办）。空 = 不启用；单独一个令牌，
 # 别把完整 API_TOKEN 编进固件——设备丢了也只泄露「今天有什么事」。
 DISPLAY_TOKEN = _get("DISPLAY_TOKEN", "")
+# 设备语音协议（D96）：小马自己接 ESP32 的 WebSocket，替掉小智服务端。
+# 空 = 不启用，和 MCP 一样不能默认对外；设备从 OTA 应答里拿它，不编进固件。
+DEVICE_TOKEN = _get("DEVICE_TOKEN", "")
+# 原型阶段的固定「识别结果」：识别（sherpa-onnx）是下一步，先拿它验协议。
+# 留空就只握手、不回话——宁可安静，也不假装听懂了。
+DEVICE_STUB_TEXT = _get("DEVICE_STUB_TEXT", "")
+# 设备该连回来的地址；留空按设备访问我们时的 Host 头拼，局域网直连不用配
+DEVICE_WS_URL = _get("DEVICE_WS_URL", "")
 MAX_TEXT_CHARS = _get_int("MAX_TEXT_CHARS", 2000)
 MAX_CLIENT_ID_CHARS = _get_int("MAX_CLIENT_ID_CHARS", 128)
 MAX_UPLOAD_BYTES = _get_int("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)

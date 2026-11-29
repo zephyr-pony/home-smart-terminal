@@ -29,7 +29,8 @@ from typing import Optional
 
 import config
 from fastapi import (
-    FastAPI, UploadFile, File, Form, HTTPException, Header, Depends, WebSocket,
+    FastAPI, UploadFile, File, Form, HTTPException, Header, Depends, Request,
+    WebSocket,
 )
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +39,9 @@ from pydantic import BaseModel, Field
 from config import (
     API_TOKEN,
     DATA_DIR,
+    DEVICE_STUB_TEXT,
+    DEVICE_TOKEN,
+    DEVICE_WS_URL,
     DIALOGUE_ENABLED,
     DIALOGUE_KEEP_DAYS,
     DISPLAY_TOKEN,
@@ -86,6 +90,7 @@ from adapters.printer import (
 from assistant import Assistant
 from adapters.home_ws import run_event_stream
 from adapters.mcp_endpoint import MCPEndpoint
+from adapters.device_ws import DeviceSession, ota_payload
 from domain.push import PushStore
 from domain.prints import PrintStore, STATUSES as PRINT_STATUSES
 from domain.space import (
@@ -1622,6 +1627,88 @@ async def mcp_endpoint_ws(websocket: WebSocket):
         await websocket.close(code=1008)
         return
     await mcp_endpoint.handle_ws(websocket)
+
+
+# ---------- 设备语音（D96）----------
+# 设备固件是小智的：开机先来 OTA 拿 websocket 地址和令牌，再连上来说话。
+# 这里回答这两件事；识别与出声分阶段补，见 adapters/device_ws.py 开头。
+
+def _device_ws_url(host):
+    """设备该连回来的地址：显式配置优先，否则按它访问我们的 Host 头拼。"""
+    if DEVICE_WS_URL:
+        return DEVICE_WS_URL
+    host = str(host or "").strip()
+    if not host:
+        return "ws://127.0.0.1:%d/xiaozhi/v1/" % SERVER_PORT
+    return "ws://%s/xiaozhi/v1/" % host
+
+
+@app.post("/xiaozhi/ota/")
+async def device_ota(request: Request):
+    """设备开机/重连来拿配置（形状照小智上游，见 adapters/device_ws.py）。"""
+    if not DEVICE_TOKEN:
+        raise HTTPException(status_code=503, detail="设备语音入口未启用")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    application = body.get("application")
+    version = ""
+    if isinstance(application, dict):
+        version = str(application.get("version") or "")
+    version = version or request.headers.get("device-version", "") \
+        or request.headers.get("firmware-version", "")
+    # 令牌只放进应答体，不写日志（uvicorn 的访问日志只记 URL）
+    return ota_payload(
+        _device_ws_url(request.headers.get("host")), DEVICE_TOKEN,
+        device_version=version,
+    )
+
+
+@app.get("/xiaozhi/ota/")
+async def device_ota_probe():
+    """看一眼接口活着：只回地址，**不回令牌**（令牌只给带设备头的 POST）。"""
+    if not DEVICE_TOKEN:
+        raise HTTPException(status_code=503, detail="设备语音入口未启用")
+    return {"ok": True, "websocket": _device_ws_url("")}
+
+
+def _device_token_from(websocket):
+    """设备令牌：查询参数或 `Authorization: Bearer`（OTA 应答里给的就是它）。"""
+    token = websocket.query_params.get("token", "")
+    if token:
+        return token
+    scheme, _, value = str(websocket.headers.get("authorization", "")).partition(" ")
+    return value.strip() if scheme.lower() == "bearer" else ""
+
+
+@app.websocket("/xiaozhi/v1/")
+async def device_voice_ws(websocket: WebSocket):
+    """ESP32 的语音上行/下行（裸 Opus 包 + JSON 事件）。
+
+    没配 DEVICE_TOKEN 就整体关闭：这条链路能直接让设备开口说话，
+    和 MCP 一样不能默认对外。
+    """
+    if not DEVICE_TOKEN:
+        await websocket.close(code=1008)
+        return
+    if not secrets.compare_digest(_device_token_from(websocket), DEVICE_TOKEN):
+        await websocket.close(code=1008)
+        return
+    if assistant is None:
+        await websocket.close(code=1011)
+        return
+    device_id = str(websocket.headers.get("device-id", "") or "")[:64]
+    client_id = "device:%s" % (device_id or "unknown")
+
+    def ask(text):
+        return assistant.process_text(text, client_id)
+
+    await DeviceSession(
+        websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
+    ).run()
 
 
 @app.get("/healthz")

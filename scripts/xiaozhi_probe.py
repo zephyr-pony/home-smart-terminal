@@ -15,6 +15,12 @@
 用法：
     python scripts/xiaozhi_probe.py "明天提醒我交电费"
     python scripts/xiaozhi_probe.py --ws ws://192.168.2.40:8400/xiaozhi/v1/ "..."
+
+两个令牌别混：`API_TOKEN` 只用来调本机 `/api/tts` 合成「用户说的话」，
+`DEVICE_TOKEN`（`--token`）是这个 WebSocket 的鉴权。测小马自建入口时：
+
+    DEVICE_TOKEN=xxx python scripts/xiaozhi_probe.py \\
+        --ws ws://127.0.0.1:8208/xiaozhi/v1/ "明天提醒我交电费"
 """
 import argparse
 import asyncio
@@ -97,8 +103,9 @@ def synth_user_audio(text, api_base, token):
             and not p.startswith(b"OpusTags")]
 
 
-async def run_probe(ws_url, text, api_base, token, timeout=60):
-    packets = synth_user_audio(text, api_base, token)
+async def run_probe(ws_url, text, api_base, api_token, timeout=60,
+                    device_token=""):
+    packets = synth_user_audio(text, api_base, api_token)
     print("上行音频包: %d 个（%.1f 秒）" % (
         len(packets), len(packets) * FRAME_MS / 1000.0))
 
@@ -112,8 +119,8 @@ async def run_probe(ws_url, text, api_base, token, timeout=60):
         "client-id": "probe-client-0001",
         "protocol-version": "1",
     }
-    if token:
-        headers["authorization"] = "Bearer " + token
+    if device_token:
+        headers["authorization"] = "Bearer " + device_token
     try:
         ws_cm = websockets.connect(
             ws_url, max_size=None, additional_headers=headers
@@ -200,13 +207,22 @@ def main():
     parser.add_argument("--ws", default=DEFAULT_WS)
     parser.add_argument("--api", default=DEFAULT_API)
     parser.add_argument("--timeout", type=int, default=90)
+    parser.add_argument(
+        "--token", default=os.environ.get("DEVICE_TOKEN", ""),
+        help="设备语音令牌（OTA 应答里的 websocket.token）；小智那边是它签的 jwt",
+    )
     args = parser.parse_args()
 
-    token = os.environ.get("API_TOKEN", "")
-    if not token:
+    # 两个令牌是不同的东西：API_TOKEN 进我们自己的 /api/tts，
+    # DEVICE_TOKEN 是这个 WebSocket 的鉴权（小智那边用 OTA 签发的 jwt）
+    api_token = os.environ.get("API_TOKEN", "")
+    if not api_token:
         print("提示：没设置 API_TOKEN，本机 /api/tts 会返回 401", file=sys.stderr)
 
-    ok = asyncio.run(run_probe(args.ws, args.text, args.api, token, args.timeout))
+    ok = asyncio.run(run_probe(
+        args.ws, args.text, args.api, api_token, args.timeout,
+        device_token=args.token,
+    ))
     sys.exit(0 if ok else 1)
 
 
