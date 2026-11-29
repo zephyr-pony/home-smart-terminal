@@ -178,6 +178,16 @@ def test_split_sentences_breaks_on_punctuation_and_long_runs():
     assert [len(part) for part in split_sentences(long)] == [60, 10]
 
 
+def test_split_sentences_prefers_a_comma_and_drops_orphan_punctuation():
+    """长句在逗号处断开，别切出「"」这种念不出来的碎片（真机上是「跳着说」的来源）。"""
+    text = "一" * 20 + "，" + "二" * 45 + "。"
+    parts = split_sentences(text)
+    assert parts[0] == "一" * 20 + "，"
+    assert "".join(parts) == text
+
+    assert split_sentences("字" * 60 + "。") == ["字" * 60]
+
+
 # ---------- OTA 接口 ----------
 
 def test_ota_answers_with_websocket_url_and_token(monkeypatch):

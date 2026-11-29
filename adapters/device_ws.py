@@ -53,6 +53,9 @@ REALTIME_FALLBACK_MS = 8000
 # 最后一个 Opus 包发出去到 `tts stop` 之间留的余量：设备要缓冲、要起播，
 # stop 早到一点就会把最后一句砍掉。0.35 秒够补这个差。
 TTS_STOP_MARGIN_SECONDS = 0.35
+# 下发音频时比播放快这么多。发太快设备的抖动缓冲会被撑爆（真机表现为「跳着说、
+# 少字」），发太慢又会断音。0.45 秒够扛局域网抖动，喊停也能在 0.5 秒内停住。
+PLAYBACK_LEAD_SECONDS = 0.45
 # 打断（播报中喊「停」）：连续这么多毫秒的语音就送去识别一次
 BARGE_IN_SPEECH_MS = 300
 # 识别没命中打断词之后的冷却：同一句话别反复送识别
@@ -119,14 +122,26 @@ def _has_content(text):
 
 
 def split_sentences(text, max_chars=MAX_SENTENCE_CHARS):
-    """把回复拆成可以一句一句念的片段（逐句下发，首句不用等整段合成完）。"""
+    """按句切；长句优先在逗号处断开，纯标点片段直接丢掉。
+
+    以前是硬切 60 字，切出来会剩一个 `"` 这种碎片：念不出来、还占一条字幕
+    （真机上就是「跳着说」的一部分原因）。
+    """
     sentences = []
     for chunk in _SENTENCE_RE.findall(str(text or "")):
         chunk = chunk.strip()
         while len(chunk) > max_chars:
-            sentences.append(chunk[:max_chars].strip())
-            chunk = chunk[max_chars:].strip()
-        if chunk:
+            cut = max(chunk.rfind(mark, 0, max_chars)
+                      for mark in "，,、：:；; 　")
+            if cut <= 0:
+                cut = max_chars
+            else:
+                cut += 1
+            piece = chunk[:cut].strip()
+            if _has_content(piece):
+                sentences.append(piece)
+            chunk = chunk[cut:].strip()
+        if chunk and _has_content(chunk):
             sentences.append(chunk)
     return sentences
 
@@ -732,7 +747,11 @@ class DeviceSession:
                         if playing_since is None:
                             playing_since = time.monotonic()
                         await self.websocket.send_bytes(packet)
-                    duration += len(packets) * FRAME_MS / 1000.0
+                        duration += FRAME_MS / 1000.0
+                        # 只比播放快一点点：一口气灌进去会把设备的抖动缓冲撑爆
+                        ahead = duration - (time.monotonic() - playing_since)
+                        if ahead > PLAYBACK_LEAD_SECONDS:
+                            await asyncio.sleep(ahead - PLAYBACK_LEAD_SECONDS)
             finally:
                 for task in tasks:
                     if not task.done():
