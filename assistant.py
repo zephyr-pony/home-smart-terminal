@@ -1523,9 +1523,12 @@ class Assistant:
         # 模型嘴上说的日期可能是旧值（实测 4B 会）。先过一遍事实校验：日期、星期、
         # 名字和工具参数对不上就整句换成参数拼的模板句；对得上时再补一句回显
         # （模型已经说到正确日期就不重复念）。
+        # task_note 也要算出处：点开旧提醒时任务号就在这段提示里（#999999 这种
+        # 六位数），模型如实念「这条不在了」不该被当成编号码拦下来（2026-11-29 评测
+        # 抓到过：reply 整句被换成「号码没核对上」，答案对、话没了）。
         answer, replaced = verify_reply(
             answer, executed_writes, user_text,
-            evidence=[sys_prompt, soft_note, user_text]
+            evidence=[sys_prompt, soft_note, task_note or "", user_text]
             + [str(m.get("content") or "") for m in history]
             + executed_results,
         )

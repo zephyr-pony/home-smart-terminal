@@ -252,6 +252,17 @@ def test_agent_loop_replaces_misquoted_date():
     assert wording.speak_date(expected.isoformat()) in result["reply"]
 
 
+def test_bound_task_id_from_the_context_note_counts_as_source():
+    """点开一条已经不在的提醒：回复里念出那个任务号不算编造——这轮的提示里就有。"""
+    llm = ScriptedLLM([_stop("这条提醒（#999999）已经不在任务列表里了。")])
+    assistant = make_assistant(llm)
+
+    result = assistant.process_text("这条完成了", task_id=999999)
+
+    assert "999999" in result["reply"]
+    assert result["reply"] != wording.UNVERIFIED_NUMBER_REPLY
+
+
 def test_agent_loop_does_not_stream_the_turn_after_a_write():
     """写完之后那句要过校验，不能提前逐字推给设备。"""
     llm = ScriptedLLM([
