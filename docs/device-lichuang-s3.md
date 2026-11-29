@@ -100,13 +100,42 @@
   断网时保留上一次的天气/待办，时间照走；没配 URL 时固件行为和上游一致。
 - **失败不编**：`weather.ok=false` 就不显示天气，任务读不到就不显示那一行；
   OTA 还没校时时显示 `--:--`，不会把 1970 当成真的。
-## 唤醒词：三种做法（待决策 D44）
+## 唤醒词：已选 MultiNet「小马」（D44，2026-11-29）
 
 | 做法 | 成本 | 风险 |
 |---|---|---|
 | A. 内置「你好小智」 | 0，直接编译 | 家里人得改口；与产品名不一致 |
-| B. `USE_CUSTOM_WAKE_WORD`（MultiNet，拼音 `xiao ma`） | 一个 menuconfig 选项 + 重编 | MultiNet 是命令词模型，远场命中率/误触发通常不如 WakeNet，必须实测 |
-| C. 定制 WakeNet「小马」模型 | 找乐鑫定制，周期与费用 | 周期不可控，可能卡住验收 |
+| **B. `USE_CUSTOM_WAKE_WORD`（MultiNet，拼音 `xiao ma`）** | 改 4 行 sdkconfig + 重编 | **已采用**：MultiNet 是命令词模型，远场命中率/误触发不如 WakeNet，必须实测 |
+| C. 定制 WakeNet「小马」模型 | 找乐鑫定制，周期与费用 | B 不行时再走；周期不可控，可能卡住验收 |
+
+sdkconfig 里实际生效的四项（`C:\esp\xiaozhi-esp32`，2026-11-29 编过一遍）：
+
+```
+# CONFIG_USE_AFE_WAKE_WORD is not set      ← 关掉内置 WakeNet「你好小智」
+CONFIG_USE_CUSTOM_WAKE_WORD=y             ← 换成 MultiNet
+CONFIG_CUSTOM_WAKE_WORD="xiao ma"         ← 拼音，空格分隔
+CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小马"     ← 唤醒后发给服务端/显示的字
+CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=20      ← 数字越小越灵敏；误触发多就调高
+CONFIG_SR_MN_CN_MULTINET7_QUANT=y         ← 中文 MultiNet 模型（原来是 NONE）
+```
+
+两个后续要注意：
+
+- **唤醒后会把「小马」当第一条消息发给服务端**（`SEND_WAKE_WORD_DATA=y`）。小智那边有
+  唤醒词应答缓存（「在的呢，请随时吩咐我」）；换成小马自建服务端之后要在协议层
+  处理这条，否则它会被当成一句用户请求（阶段②/④的活，见 `docs/device-voice.md`）。
+- 阈值 20 是默认值，**真机量过再调**：3 m / 5 m 各喊 5 次记命中率，同时记误触发
+  （电视声、说话声）。
+
+刷机（设备在手边时）：
+
+```powershell
+# 1. 先整片备份（坏了能刷回来；下面这条要在已激活 IDF 的 PowerShell 里跑）
+python -m esptool --chip esp32s3 -p COM3 read_flash 0x0 0x1000000 D:\esp\flash-backup\lichuang-s3-before-wakeword.bin
+# 2. 刷（和固件重连修复一起，同一次）
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\esp\flash_firmware.ps1 -Port COM3
+```
+
 
 2026-11-23 核实：上游已支持 B（`USE_CUSTOM_WAKE_WORD` + `CUSTOM_WAKE_WORD` /
 `CUSTOM_WAKE_WORD_THRESHOLD`），所以 **B 不再依赖定制**，可以先用 B 跑真机；
