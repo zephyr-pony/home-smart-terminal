@@ -557,8 +557,14 @@ pytest tests -q
   「没听清，再说一遍？」。
 - 分阶段：①协议/状态机（已落地）②识别（已落地：`adapters/opus_codec.py` 解 Opus，
   `adapters/device_asr.py` 跑 sherpa-onnx SenseVoice int8，模型放数据卷
-  `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③TTS→24k Opus 帧
+  `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③出声（已落地：
+  `adapters/device_audio.py`，edge-tts → **ffmpeg** 转 Ogg/Opus 24k/60ms）
   ④MCP 透传（拍照/退出）与声纹。VAD/ASR 都放 `adapters/`，别塞进 `assistant` 的编排里。
+- **别用 ctypes 手写 Opus 编码器**：2026-11-29 真机上挂过两次（`c_char_p` 传输出缓冲区
+  丢结果、`handle` 不包 `c_void_p` 截成 32 位 → 段错误把服务打挂）。解码那条是
+  `c_void_p` + `POINTER(c_int16)`，签名对、实测稳；编码一律走 ffmpeg。
+- 出声失败只降级成字幕（`_send_audio` 里 `except`），不能让一轮对话因此断掉；
+  打断靠取消这一轮的任务，已经进内核缓冲的几帧（<0.5s）收不回来，这是正常的。
 - **别把 FunASR 装进设备链路**：同一个模型 PyTorch 版常驻 3.2GB，ONNX 版 413MB
   （2026-11-29 实测）。设备识别走 sherpa-onnx，`STT_ENABLED` 那条（FunASR，网页按住
   说话）是另一条链路，别混。

@@ -79,10 +79,36 @@ Content-Type: application/json
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件（无音频） | **已落地**（`adapters/device_ws.py`、`server.py`） |
+| ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件 | **已落地**（`adapters/device_ws.py`、`server.py`） |
 | ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`） |
-| ③ | 出声：TTS → 24k Opus 帧 | 未做 |
+| ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发 | **已落地**（`adapters/device_audio.py`） |
 | ④ | 设备能力：MCP 工具透传（拍照、退出会话）、声纹透传、唤醒词文本处理 | 未做 |
+
+阶段③ 的实现选择（走过弯路，别改）：
+
+- **编码用 ffmpeg，不用 ctypes 调 libopus**。手写 ctypes 编码器 2026-11-29 在真机上
+  连挂两次：输出缓冲区按 `c_char_p` 传会丢结果，`handle` 不按 `c_void_p` 传会被截成
+  32 位、直接段错误把服务打挂（容器 `restart: unless-stopped` 自己拉回来了）。
+  `ffmpeg -c:a libopus -b:a 24k -ar 24000 -ac 1 -frame_duration 60 -f ogg` 一条命令就够。
+- **解码仍用 ctypes**（`opus_codec.OpusDecoder`）：那条路走的是 `c_void_p` +
+  `POINTER(c_int16)`，签名都对，实测稳。
+- 整句先合成完再转码：一句话几十 KB，延迟大头是 edge-tts 本身。
+
+实测（Xeon E-2224，容器里，2026-11-29）：
+
+```
+合成+转码一句话（4.0 秒音频）  1.72s，67 个 Opus 包 ≈ 9.8KB
+回放自检：Opus → 解回 16k → 再识别
+  原句     「明天下午三点提醒你交电费，别忘了。」
+  回放识别 「明天下午3点提醒你交电费，别忘了。」   ← 内容一致
+探针一次四句回答              下行 56868 字节（约 4.7 秒音频），首句 8.9s、完成 19.3s
+打断（abort）                 停止后只剩已进内核缓冲的几帧（<0.5s），随后 tts stop
+容器 anon                     386 MB（识别模型在位）
+```
+
+**首句 8.9s / 完成 19.3s 不是音频的锅**：LLM 两轮（工具+回答）就要 5–9s，四句话
+edge-tts 串行合成又是 2–3s 一句。下一步优化点在「下一句预合成」（并发合成，边发边做）
+和缩短 LLM 轮数，别在链路里加硬编码。
 
 阶段② 的模型在数据卷上（不进镜像）：
 
