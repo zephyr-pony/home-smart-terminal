@@ -35,6 +35,29 @@ class SlowAssistant:
         return {"type": "chat", "reply": "这句不该念出来。"}
 
 
+class _FakeASR:
+    """假识别：接住 frames，返回固定文本。"""
+
+    def __init__(self, text):
+        self.text = text
+        self.frames = []
+
+    def available(self):
+        return True
+
+    def transcribe_opus(self, frames):
+        self.frames.append(list(frames))
+        return self.text
+
+
+class _BrokenASR:
+    def available(self):
+        return True
+
+    def transcribe_opus(self, frames):
+        raise RuntimeError("模型炸了")
+
+
 def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
                ws_url=""):
     monkeypatch.setattr(server, "DEVICE_TOKEN", token)
@@ -205,6 +228,67 @@ def test_without_a_stub_it_stays_silent(monkeypatch):
     assert event["type"] == "stt"
     assert event["text"] == ""
     assert fake.calls == []
+
+
+def test_recognized_text_from_the_transcriber_reaches_the_assistant(monkeypatch):
+    """阶段②：上行音频交给识别，识别出来的话进 agent loop。"""
+    fake = _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server, "device_asr", _FakeASR("冰箱里还有三个鸡蛋"))
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_bytes(b"\x01" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+
+    stt = [event for event in events if event["type"] == "stt"][0]
+    assert stt["text"] == "冰箱里还有三个鸡蛋"
+    assert fake.calls == [("冰箱里还有三个鸡蛋", "device:aa:bb:cc:dd:ee:ff")]
+
+
+def test_unintelligible_speech_gets_one_honest_line(monkeypatch):
+    """真听到了但没识别出字：说一句「没听清」，不要装作听懂了。"""
+    fake = _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server, "device_asr", _FakeASR(""))
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "没听清" in spoken
+    assert fake.calls == []
+
+
+def test_transcriber_failure_does_not_break_the_session(monkeypatch):
+    """模型炸了也只是这一轮没听清，连接不能断。"""
+    _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server, "device_asr", _BrokenASR())
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        events = _events_until_tts_stop(ws)
+        # 连接还活着：还能再握一次
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        again = ws.receive_json()
+
+    assert events[0]["type"] == "stt"
+    assert again["type"] == "stt"
 
 
 def test_abort_stops_the_turn_before_the_reply_is_spoken(monkeypatch):

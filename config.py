@@ -145,6 +145,12 @@ DEVICE_TOKEN = _get("DEVICE_TOKEN", "")
 DEVICE_STUB_TEXT = _get("DEVICE_STUB_TEXT", "")
 # 设备该连回来的地址；留空按设备访问我们时的 Host 头拼，局域网直连不用配
 DEVICE_WS_URL = _get("DEVICE_WS_URL", "")
+# 设备语音识别（D96 阶段②）：sherpa-onnx 跑 SenseVoice int8。模型 228MB、
+# 载入后常驻约 400MB，放数据卷不进镜像；用 scripts/fetch_asr_model.py 下。
+DEVICE_ASR_MODEL_DIR = _get(
+    "DEVICE_ASR_MODEL_DIR", os.path.join(DATA_DIR, "models", "sense_voice")
+)
+DEVICE_ASR_THREADS = _get_int("DEVICE_ASR_THREADS", 2)
 MAX_TEXT_CHARS = _get_int("MAX_TEXT_CHARS", 2000)
 MAX_CLIENT_ID_CHARS = _get_int("MAX_CLIENT_ID_CHARS", 128)
 MAX_UPLOAD_BYTES = _get_int("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)

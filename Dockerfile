@@ -33,7 +33,7 @@ RUN if [ "$APT_MIRROR" != "deb.debian.org" ]; then \
           /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true; \
     fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata libopus0 libgomp1 \
     && if [ "$INSTALL_PRINT" = "1" ]; then \
          apt-get install -y --no-install-recommends \
              cups-client cups-common cups-filters \

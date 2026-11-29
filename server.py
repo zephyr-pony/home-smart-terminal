@@ -39,6 +39,8 @@ from pydantic import BaseModel, Field
 from config import (
     API_TOKEN,
     DATA_DIR,
+    DEVICE_ASR_MODEL_DIR,
+    DEVICE_ASR_THREADS,
     DEVICE_STUB_TEXT,
     DEVICE_TOKEN,
     DEVICE_WS_URL,
@@ -90,6 +92,8 @@ from adapters.printer import (
 from assistant import Assistant
 from adapters.home_ws import run_event_stream
 from adapters.mcp_endpoint import MCPEndpoint
+from adapters import opus_codec
+from adapters.device_asr import SenseVoiceASR
 from adapters.device_ws import DeviceSession, ota_payload
 from domain.push import PushStore
 from domain.prints import PrintStore, STATUSES as PRINT_STATUSES
@@ -1126,6 +1130,18 @@ async def lifespan(app: FastAPI):
         stt = STT()  # 预热 FunASR
     else:
         print("🔇 语音识别已关闭（STT_ENABLED=0），只提供文字入口", flush=True)
+    # 设备语音入口（D96）：说话的是 ESP32，识别在这里（sherpa-onnx），别和上面的
+    # /api/voice（网页按住说话，FunASR）混为一谈
+    if DEVICE_TOKEN:
+        if DEVICE_STUB_TEXT:
+            print("🗣 设备语音入口：已启用（识别用固定文本，仅验协议）", flush=True)
+        elif device_asr.available() and opus_codec.available():
+            print("🗣 设备语音入口：已启用（sherpa-onnx SenseVoice 识别）", flush=True)
+        else:
+            print("🗣 设备语音入口：已启用但听不到——缺 ASR 模型或 libopus，"
+                  "先跑 scripts/fetch_asr_model.py", flush=True)
+    else:
+        print("🔇 设备语音入口未启用（DEVICE_TOKEN 为空）", flush=True)
     # Web Push：没有密钥就整体降级为纯 SSE，不影响其他功能
     push_store = PushStore()
     push_sender = None
@@ -1234,6 +1250,14 @@ def _mcp_ask(text, speaker):
 
 
 mcp_endpoint = MCPEndpoint(_mcp_ask)
+
+# 设备语音识别：懒加载，第一次真有人说话才吃那 400MB（D96 阶段②）
+device_asr = SenseVoiceASR(DEVICE_ASR_MODEL_DIR, DEVICE_ASR_THREADS)
+
+
+def _device_transcribe(frames):
+    """设备上行的 Opus 包 → 文字。解码或识别失败时抛异常，由会话层决定怎么说。"""
+    return device_asr.transcribe_opus(frames)
 
 
 # ---------- 请求模型 ----------
@@ -1713,8 +1737,13 @@ async def device_voice_ws(websocket: WebSocket):
     def ask(text):
         return assistant.process_text(text, client_id)
 
+    transcribe = None
+    if device_asr.available() and opus_codec.available():
+        transcribe = _device_transcribe
+
     await DeviceSession(
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
+        transcribe=transcribe,
     ).run()
 
 

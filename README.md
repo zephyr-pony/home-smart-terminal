@@ -419,6 +419,8 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `DEVICE_TOKEN` | 空 | 设备语音 WebSocket 令牌，设备从 OTA 应答里拿；留空则 `/xiaozhi/ota/`、`/xiaozhi/v1/` 关闭（D96） |
 | `DEVICE_STUB_TEXT` | 空 | 原型用：固定「识别结果」验协议；空 = 只握手不回话 |
 | `DEVICE_WS_URL` | 空 | 设备该连回来的 ws 地址；留空按 `Host` 头拼 |
+| `DEVICE_ASR_MODEL_DIR` | `$DATA_DIR/models/sense_voice` | 设备语音的 SenseVoice int8 模型目录；用 `scripts/fetch_asr_model.py` 下 |
+| `DEVICE_ASR_THREADS` | `2` | 设备语音识别线程数 |
 | `MAX_TEXT_CHARS` | `2000` | 单次文本上限 |
 | `MAX_CLIENT_ID_CHARS` | `128` | 会话 ID 上限 |
 | `MAX_UPLOAD_BYTES` | `10485760` | WAV 上传上限 |

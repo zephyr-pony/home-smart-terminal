@@ -19,3 +19,7 @@ pillow==11.3.0
 openpyxl==3.1.5
 # 农历/节气/传统节日（D72）：纯 Python 的 1900–2099 年月表，离线、无其它依赖
 cnlunar==0.2.5
+# 设备语音识别（D96 阶段②）：ONNX Runtime 跑 SenseVoice int8，载入后约 400MB。
+# 不用 FunASR——同一个模型 PyTorch 版常驻 3.2GB，产品 4GB 的 BOM 装不下。
+# 模型本体在数据卷上（scripts/fetch_asr_model.py），不在这个包里。
+sherpa-onnx==2.0.3

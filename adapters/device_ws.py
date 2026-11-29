@@ -6,14 +6,13 @@
 `core/handle/*`；这里照抄形状，不抄实现。
 
 阶段划分（每一步都能单独验证）：
-  ① 握手 / 状态机 / OTA 应答（本文件）——用探针就能跑，不需要真机
-  ② 识别：sherpa-onnx + silero VAD，替掉 `DEVICE_STUB_TEXT`
-  ③ 出声：TTS → Opus 帧（服务端要装 libopus 或 ffmpeg），补 `_run_turn` 里标了
-     「③」的位置
+  ① 握手 / 状态机 / OTA 应答——用探针就能跑，不需要真机
+  ② 识别：sherpa-onnx SenseVoice int8 + libopus 解码（`adapters/device_asr.py`、
+     `adapters/opus_codec.py`）；`DEVICE_STUB_TEXT` 只在验协议时用
+  ③ 出声：TTS → Opus 帧，补 `_speak` 里标了「③」的位置
   ④ 设备能力：MCP 工具透传（拍照、退出会话）、声纹
 
-现在 ②③ 都没有：`DEVICE_STUB_TEXT` 为空时只握手，收到一句话也只回一条空 stt——
-**宁可安静，也不假装听懂了**。这一点别改，协议骨架能跑不等于语音链路能跑。
+没有模型/没有 libopus 时**不回话**：只回一条空 stt。宁可安静，也不假装听懂了。
 """
 import asyncio
 import json
@@ -28,6 +27,10 @@ DOWNLINK_SAMPLE_RATE = 24000
 FRAME_MS = 60
 # 一句太长就拆：设备字幕一行放不下，首句也更晚
 MAX_SENTENCE_CHARS = 60
+# 最多缓存 30 秒上行音频：麦克风卡住时别把内存吃光
+MAX_AUDIO_FRAMES = 30 * 1000 // FRAME_MS
+# 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
+EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 
 _SENTENCE_RE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
 
@@ -79,15 +82,19 @@ class DeviceSession:
     """
 
     def __init__(self, websocket, ask, client_id="device:unknown",
-                 stub_text="", log=None):
+                 stub_text="", transcribe=None, log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
         self.stub_text = (stub_text or "").strip()
+        # transcribe(frames) → 文本；None 表示这台机器还听不到（没模型/libopus）
+        self._transcribe = transcribe
         self.session_id = ""
         self.device_id = ""
         self.audio_frames = 0
         self.audio_bytes = 0
+        self._frames = []
+        self._dropped_frames = 0
         self.log = log or logger
         self._turn = None
         self._closed = False
@@ -151,9 +158,12 @@ class DeviceSession:
                 break
             chunk = message.get("bytes")
             if chunk is not None:
-                # ② 之前只计数：Opus 解码 + VAD + 识别是下一步的事
                 self.audio_frames += 1
                 self.audio_bytes += len(chunk)
+                if len(self._frames) < MAX_AUDIO_FRAMES:
+                    self._frames.append(chunk)
+                else:
+                    self._dropped_frames += 1
                 continue
             text = message.get("text")
             if not text:
@@ -171,8 +181,10 @@ class DeviceSession:
         if kind == "listen":
             state = payload.get("state")
             if state == "start":
-                # 新一轮开始：上一轮还没说完就停掉（打断）
+                # 新一轮开始：上一轮还没说完就停掉（打断），音频重新攒
                 await self._cancel_turn()
+                self._frames = []
+                self._dropped_frames = 0
             elif state in ("stop", "detect"):
                 # detect 是设备自己判「说完了」；服务端 VAD 接上之后要区分
                 self._start_turn()
@@ -205,13 +217,28 @@ class DeviceSession:
             pass
 
     async def _run_turn(self):
+        frames, self._frames = self._frames, []
         text = self.stub_text
+        heard = bool(frames) and self._transcribe is not None and not text
+        if heard:
+            try:
+                text = await asyncio.to_thread(self._transcribe, frames)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.log.warning("识别失败：%s", exc)
+                text = ""
+        text = str(text or "").strip()
+
         if not text:
-            # 识别还没接上：只回一条空 stt，不说任何话
+            # 没有识别能力就不假装听懂；真听到了但没听清，就说一句
             await self._send({
                 "type": "stt", "text": "", "session_id": self.session_id,
             })
+            if heard:
+                await self._speak(EMPTY_SPEECH_REPLY)
             return
+
         await self._send({
             "type": "stt", "text": text, "session_id": self.session_id,
         })
@@ -226,16 +253,19 @@ class DeviceSession:
         if (result or {}).get("type") == "device_call":
             # ④ 阶段：这里要按 MCP 协议把工具调用发给设备
             reply = reply or "这个得设备自己来做，我还没接上。"
-        if not reply:
-            return
+        if reply:
+            await self._speak(reply)
+
+    async def _speak(self, text):
+        """按句下发播报事件（字幕逐句；音频是阶段③）。"""
         await self._send({
-            "type": "llm", "emotion": "neutral", "text": reply,
+            "type": "llm", "emotion": "neutral", "text": text,
             "session_id": self.session_id,
         })
         await self._send({
             "type": "tts", "state": "start", "session_id": self.session_id,
         })
-        for sentence in split_sentences(reply):
+        for sentence in split_sentences(text):
             await self._send({
                 "type": "tts", "state": "sentence_start", "text": sentence,
                 "session_id": self.session_id,

@@ -552,11 +552,16 @@ pytest tests -q
 - 入口：`POST /xiaozhi/ota/`（设备拿 ws 地址和令牌）+ `WS /xiaozhi/v1/`。
   `DEVICE_TOKEN` 为空时两个都关闭，和 `MCP_TOKEN` 同一条原则：能直接让设备说话的
   入口不能默认对外。令牌只在 OTA 应答体里，不写日志。
-- **识别没接上就不许说话**：`DEVICE_STUB_TEXT` 只用于验协议，为空时只回一条空 `stt`。
-  协议骨架能跑 ≠ 语音链路能跑，别在文档或回话里说成「已经能语音」。
-- 分阶段：①协议/状态机（已落地，`adapters/device_ws.py`）②sherpa-onnx + silero
-  ③TTS→24k Opus 帧 ④MCP 透传（拍照/退出）与声纹。VAD/ASR 放 `adapters/`，
-  别塞进 `assistant` 的编排里。
+- **识别没接上就不许说话**：`DEVICE_STUB_TEXT` 只用于验协议（设了它就绕过识别），
+  模型或 `libopus0` 缺失时只回一条空 `stt`；真听到了但没识别出字，才说一句
+  「没听清，再说一遍？」。
+- 分阶段：①协议/状态机（已落地）②识别（已落地：`adapters/opus_codec.py` 解 Opus，
+  `adapters/device_asr.py` 跑 sherpa-onnx SenseVoice int8，模型放数据卷
+  `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③TTS→24k Opus 帧
+  ④MCP 透传（拍照/退出）与声纹。VAD/ASR 都放 `adapters/`，别塞进 `assistant` 的编排里。
+- **别把 FunASR 装进设备链路**：同一个模型 PyTorch 版常驻 3.2GB，ONNX 版 413MB
+  （2026-11-29 实测）。设备识别走 sherpa-onnx，`STT_ENABLED` 那条（FunASR，网页按住
+  说话）是另一条链路，别混。
 - 切换和回退都靠 OTA 应答里的地址：设备指回小智 8403 就回到原栈，不用重刷固件。
 
 ### 设备待机屏（D85）

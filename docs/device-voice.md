@@ -80,9 +80,21 @@ Content-Type: application/json
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件（无音频） | **已落地**（`adapters/device_ws.py`、`server.py`） |
-| ② | 识别：sherpa-onnx SenseVoice int8 + silero VAD，替掉 `DEVICE_STUB_TEXT` | 未做 |
-| ③ | 出声：TTS → 24k Opus 帧（镜像要加 libopus 或 ffmpeg） | 未做 |
-| ④ | 设备能力：MCP 工具透传（拍照、退出会话）、声纹透传 | 未做 |
+| ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`） |
+| ③ | 出声：TTS → 24k Opus 帧 | 未做 |
+| ④ | 设备能力：MCP 工具透传（拍照、退出会话）、声纹透传、唤醒词文本处理 | 未做 |
+
+阶段② 的模型在数据卷上（不进镜像）：
+
+```bash
+docker exec xiaoma python3 /app/scripts/fetch_asr_model.py   # 228MB，1GB 的包只取 int8
+```
+
+缺模型或镜像里没有 `libopus0` 时，入口照样握手，但**只回一条空 stt、不说话**——
+启动日志会写清是缺哪一样（`🗣 设备语音入口：已启用但听不到……`）。
+
+实测（Xeon E-2224，2026-11-29）：int8 模型 228MB、载入后常驻 **413MB**、4 秒音频
+**0.11s**（RTF 0.027）；同一个模型走 PyTorch/FunASR 是 3.2GB、0.20s。
 
 阶段 ① 的验证方式（不需要真机）：
 
