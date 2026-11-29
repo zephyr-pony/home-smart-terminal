@@ -46,7 +46,9 @@
    - `Xiaozhi Assistant` → `Board Type` → `LCKFB SZPI ESP32-S3 (立创·实战派)`
    - `Enable Device-Side AEC` → 开（这块板要开，回采在 MIC3）
    - `Wake Word` → 见下面「唤醒词」
-   - `OTA URL` → `http://<PC-IP>:8403/xiaozhi/ota/`（本机小智服务端，当前 LAN IP 是 `192.168.2.40`）
+   - `OTA URL` → `http://192.168.2.40:8208/xiaozhi/ota/`（**小马自建入口**，D96；
+     2026-11-29 起）。想回到小智那套（8403）**不用重刷固件**：把服务器 `.env` 的
+     `DEVICE_WS_URL` 指回 `ws://192.168.2.40:8400/xiaozhi/v1/` 再重建容器即可
 4. `idf.py -p COM<x> flash monitor`（Type-C 直接烧，不需要额外 USB-TTL）
 5. 首次启动进配网（AP `Xiaozhi-xxxx`），手机连上填 **2.4G** WiFi
 6. 设备连上后去小智服务端日志确认 `connection open` + 设备 ID；
