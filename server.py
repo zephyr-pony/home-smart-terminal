@@ -93,6 +93,7 @@ from assistant import Assistant
 from adapters.home_ws import run_event_stream
 from adapters.mcp_endpoint import MCPEndpoint
 from adapters import opus_codec
+from adapters import device_audio
 from adapters.device_asr import SenseVoiceASR
 from adapters.device_ws import DeviceSession, ota_payload
 from domain.push import PushStore
@@ -1136,7 +1137,12 @@ async def lifespan(app: FastAPI):
         if DEVICE_STUB_TEXT:
             print("🗣 设备语音入口：已启用（识别用固定文本，仅验协议）", flush=True)
         elif device_asr.available() and opus_codec.available():
-            print("🗣 设备语音入口：已启用（sherpa-onnx SenseVoice 识别）", flush=True)
+            voice = "sherpa-onnx SenseVoice 识别"
+            if device_audio.ffmpeg_available():
+                voice += " + edge-tts 出声"
+            else:
+                voice += "（缺 ffmpeg，只发字幕）"
+            print("🗣 设备语音入口：已启用（%s）" % voice, flush=True)
         else:
             print("🗣 设备语音入口：已启用但听不到——缺 ASR 模型或 libopus，"
                   "先跑 scripts/fetch_asr_model.py", flush=True)
@@ -1258,6 +1264,14 @@ device_asr = SenseVoiceASR(DEVICE_ASR_MODEL_DIR, DEVICE_ASR_THREADS)
 def _device_transcribe(frames):
     """设备上行的 Opus 包 → 文字。解码或识别失败时抛异常，由会话层决定怎么说。"""
     return device_asr.transcribe_opus(frames)
+
+
+async def _device_speak_audio(text):
+    """设备下行：一句话 → Opus 包（阶段③）。tts 在 lifespan 里建，没起来就只发字幕。"""
+    if tts is None:
+        return
+    async for packet in device_audio.synthesize_opus(text, tts):
+        yield packet
 
 
 # ---------- 请求模型 ----------
@@ -1740,10 +1754,11 @@ async def device_voice_ws(websocket: WebSocket):
     transcribe = None
     if device_asr.available() and opus_codec.available():
         transcribe = _device_transcribe
+    speak_audio = _device_speak_audio if opus_codec.available() else None
 
     await DeviceSession(
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
-        transcribe=transcribe,
+        transcribe=transcribe, speak_audio=speak_audio,
     ).run()
 
 

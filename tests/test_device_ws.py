@@ -291,6 +291,53 @@ def test_transcriber_failure_does_not_break_the_session(monkeypatch):
     assert again["type"] == "stt"
 
 
+def test_audio_frames_are_sent_between_tts_events(monkeypatch):
+    """阶段③：每句字幕后面跟着这包的 Opus 数据，最后才是 tts stop。"""
+    _configure(monkeypatch, stub="明天提醒我交电费")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+
+    async def fake_audio(sentence):
+        yield b"\x01\x02" * 10
+
+    monkeypatch.setattr(server, "_device_speak_audio", fake_audio)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        assert ws.receive_json()["type"] == "stt"
+        assert ws.receive_json()["type"] == "llm"
+        assert ws.receive_json()["state"] == "start"
+        assert ws.receive_json()["state"] == "sentence_start"
+        assert ws.receive_bytes() == b"\x01\x02" * 10
+        assert ws.receive_json()["state"] == "stop"
+
+
+def test_audio_failure_degrades_to_subtitles(monkeypatch):
+    """TTS/编码挂了也要把 tts stop 发出去，别让设备一直停在「说话中」。"""
+    _configure(monkeypatch, stub="明天提醒我交电费")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+
+    async def broken_audio(sentence):
+        raise RuntimeError("edge-tts 抽风")
+        yield b""  # pragma: no cover
+
+    monkeypatch.setattr(server, "_device_speak_audio", broken_audio)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        ws.receive_json()  # stt
+        ws.receive_json()  # llm
+        ws.receive_json()  # tts start
+        ws.receive_json()  # sentence_start
+        stop = ws.receive_json()
+
+    assert stop["type"] == "tts"
+    assert stop["state"] == "stop"
+
+
 def test_abort_stops_the_turn_before_the_reply_is_spoken(monkeypatch):
     slow = SlowAssistant()
     _configure(monkeypatch, stub="讲个很长的故事", assistant=slow)

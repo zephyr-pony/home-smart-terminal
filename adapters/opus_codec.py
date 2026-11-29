@@ -112,3 +112,91 @@ def decode_frames(frames):
         return b"".join(chunks)
     finally:
         decoder.close()
+
+
+# ---------- 编码（阶段③：TTS → Opus 下行） ----------
+
+OPUS_APPLICATION_VOIP = 2048
+OPUS_SET_BITRATE_REQUEST = 4002
+OPUS_SET_COMPLEXITY_REQUEST = 4010
+# 下行语音用 24kbps：和 xiaozhi 那边一致，16k 的人声够清楚，流量也小
+ENCODE_BITRATE = 24000
+
+
+def pcm_frames(pcm, frame_bytes):
+    """把 PCM 切成整帧；最后一帧补零（Opus 只吃整帧）。"""
+    if frame_bytes <= 0:
+        raise ValueError("frame_bytes 必须为正")
+    for offset in range(0, len(pcm), frame_bytes):
+        chunk = pcm[offset:offset + frame_bytes]
+        if len(chunk) < frame_bytes:
+            chunk = chunk + b"\x00" * (frame_bytes - len(chunk))
+        yield chunk
+
+
+class OpusEncoder:
+    """24k 单声道 60ms 一帧的 Opus 编码器（下行给设备）。"""
+
+    def __init__(self, sample_rate=24000, channels=1, frame_ms=FRAME_MS,
+                 bitrate=ENCODE_BITRATE):
+        lib = _load()
+        if lib is None:
+            raise RuntimeError("libopus 不可用（镜像里要装 libopus0）")
+        lib.opus_encoder_create.restype = ctypes.c_void_p
+        lib.opus_encoder_create.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+        ]
+        lib.opus_encode.restype = ctypes.c_int
+        lib.opus_encode.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ctypes.c_int,
+            ctypes.c_char_p, ctypes.c_int32,
+        ]
+        lib.opus_encoder_destroy.restype = None
+        lib.opus_encoder_destroy.argtypes = [ctypes.c_void_p]
+        lib.opus_encoder_ctl.restype = ctypes.c_int
+
+        self.lib = lib
+        self.sample_rate = sample_rate
+        self.channels = channels
+        self.frame_samples = sample_rate // 1000 * frame_ms
+        self.frame_bytes = self.frame_samples * channels * 2
+        error = ctypes.c_int(0)
+        self.handle = lib.opus_encoder_create(
+            sample_rate, channels, OPUS_APPLICATION_VOIP, ctypes.byref(error)
+        )
+        if error.value != 0 or not self.handle:
+            self.handle = None
+            raise RuntimeError("opus_encoder_create 失败：%d" % error.value)
+        # ctl 是可变参函数：这里只需要设比特率和复杂度
+        lib.opus_encoder_ctl(
+            self.handle, ctypes.c_int(OPUS_SET_BITRATE_REQUEST),
+            ctypes.c_int(int(bitrate)),
+        )
+        lib.opus_encoder_ctl(
+            self.handle, ctypes.c_int(OPUS_SET_COMPLEXITY_REQUEST), ctypes.c_int(5),
+        )
+        self._buffer = ctypes.create_string_buffer(4096)
+
+    def encode(self, frame):
+        if len(frame) != self.frame_bytes:
+            raise ValueError("帧长度不对：%d（应为 %d）" % (len(frame), self.frame_bytes))
+        samples = (ctypes.c_int16 * self.frame_samples)()
+        ctypes.memmove(samples, bytes(frame), self.frame_bytes)
+        size = self.lib.opus_encode(
+            self.handle, samples, self.frame_samples,
+            self._buffer, len(self._buffer),
+        )
+        if size < 0:
+            raise RuntimeError("opus_encode 失败：%d" % size)
+        return self._buffer.raw[:size]
+
+    def close(self):
+        if self.handle:
+            self.lib.opus_encoder_destroy(self.handle)
+            self.handle = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass

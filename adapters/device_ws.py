@@ -9,10 +9,11 @@
   ① 握手 / 状态机 / OTA 应答——用探针就能跑，不需要真机
   ② 识别：sherpa-onnx SenseVoice int8 + libopus 解码（`adapters/device_asr.py`、
      `adapters/opus_codec.py`）；`DEVICE_STUB_TEXT` 只在验协议时用
-  ③ 出声：TTS → Opus 帧，补 `_speak` 里标了「③」的位置
-  ④ 设备能力：MCP 工具透传（拍照、退出会话）、声纹
+  ③ 出声：edge-tts → ffmpeg 解 PCM → libopus 编 24k/60ms 帧（`adapters/device_audio.py`）
+  ④ 设备能力：MCP 工具透传（拍照、退出会话）、声纹、唤醒词文本
 
 没有模型/没有 libopus 时**不回话**：只回一条空 stt。宁可安静，也不假装听懂了。
+出声失败只降级成字幕（`_send_audio` 里 try），不要让一轮对话因此断掉。
 """
 import asyncio
 import json
@@ -82,13 +83,15 @@ class DeviceSession:
     """
 
     def __init__(self, websocket, ask, client_id="device:unknown",
-                 stub_text="", transcribe=None, log=None):
+                 stub_text="", transcribe=None, speak_audio=None, log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
         self.stub_text = (stub_text or "").strip()
         # transcribe(frames) → 文本；None 表示这台机器还听不到（没模型/libopus）
         self._transcribe = transcribe
+        # speak_audio(text) → async iterator[bytes]（Opus 包）；None = 只发字幕
+        self._speak_audio = speak_audio
         self.session_id = ""
         self.device_id = ""
         self.audio_frames = 0
@@ -257,7 +260,7 @@ class DeviceSession:
             await self._speak(reply)
 
     async def _speak(self, text):
-        """按句下发播报事件（字幕逐句；音频是阶段③）。"""
+        """按句下发播报：字幕逐句，音频（阶段③）跟着每句走。"""
         await self._send({
             "type": "llm", "emotion": "neutral", "text": text,
             "session_id": self.session_id,
@@ -265,15 +268,34 @@ class DeviceSession:
         await self._send({
             "type": "tts", "state": "start", "session_id": self.session_id,
         })
-        for sentence in split_sentences(text):
+        sentences = split_sentences(text)
+        for sentence in sentences:
             await self._send({
                 "type": "tts", "state": "sentence_start", "text": sentence,
                 "session_id": self.session_id,
             })
-            # ③ 阶段：在这里把这句话合成成 24k Opus 帧逐包下发
+            await self._send_audio(sentence)
         await self._send({
             "type": "tts", "state": "stop", "session_id": self.session_id,
         })
+
+    async def _send_audio(self, sentence):
+        """一句话的 Opus 包。合不出来就只放字幕，别把整轮对话搞崩。"""
+        if self._speak_audio is None:
+            return
+        packets = 0
+        try:
+            async for packet in self._speak_audio(sentence):
+                if not packet:
+                    continue
+                await self.websocket.send_bytes(packet)
+                packets += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.log.warning("出声失败（只发字幕）：%s", exc)
+            return
+        self.log.debug("下发 %d 个 Opus 包（%s）", packets, sentence[:20])
 
     # ---------- 底层 ----------
 
