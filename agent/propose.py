@@ -15,6 +15,10 @@ from domain.store import normalize_text
 
 # 这些话是在说「已经办完了/别提醒了」，不是要改时间
 _DONE_WORDS = ("交了", "付了", "缴了", "办好了", "搞定了", "不用了", "取消", "删掉")
+# 句子里有「改到/挪到」这类词，是明确在改期，不用再问「改还是另记」
+_RESCHEDULE_WORDS = (
+    "改到", "改成", "改在", "挪到", "移到", "推到", "延到", "顺延", "往后推",
+)
 # 标题里的括号/分隔：拆成段来比对，避免「交电费（自己家）」认不出「交电费」
 _TITLE_SPLIT_RE = re.compile(r"[（）()【】\[\]、，,；;/\s]+")
 
@@ -230,6 +234,10 @@ class ProposalService:
         if not normalized:
             return None
         if any(word in normalized for word in _DONE_WORDS):
+            return None
+        if any(word in normalized for word in _RESCHEDULE_WORDS):
+            # 「取快递改到后天」是明确在改期（用户已经指了是哪件），
+            # 只有「后天提醒我取快递」这种才需要问「改还是另记」
             return None
         parsed = parse_date_text(text, today)
         if not parsed or not parsed.get("date"):

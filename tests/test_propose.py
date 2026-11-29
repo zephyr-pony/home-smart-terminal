@@ -336,6 +336,19 @@ def test_conflict_for_text_matches_task_with_property_suffix():
     assert conflict["task_id"] == task["id"]
 
 
+def test_conflict_for_text_ignores_explicit_reschedule_verbs():
+    """「取快递改到后天」已经说清是改期，不用再问改还是另记。"""
+    service, _ = make_task_service()
+    service.tasks.add("取快递", "2026-11-30T15:00:00", "custom")
+
+    assert service.reschedule_conflict_for_text(
+        "取快递改到后天", today=date(2026, 11, 29)
+    ) is None
+    assert service.reschedule_conflict_for_text(
+        "把交电费挪到12月5日", today=date(2026, 11, 29)
+    ) is None
+
+
 def test_conflict_for_text_ignores_unrelated_tasks():
     service, _ = make_task_service()
     service.tasks.add("交电费", "2026-11-26", "bill")
