@@ -32,17 +32,17 @@
 | `agent/profile_miner.py` | 夜间画像提炼：读昨天的对话，产出待确认的习惯候选（D84） |
 | `agent/skills.py` | 技能包：`skills/<名字>/SKILL.md` 的发现与加载，只教流程不新增权限（D89） |
 | `agent/subagent.py` | 只读子 agent：多步查证、只回结论，不能写库（D89） |
-| `adapters/mcp_endpoint.py` | MCP 接入点：小智出站连接，暴露 `ask_xiaoma`，读 `_meta` 声纹身份 |
+| `adapters/mcp_endpoint.py` | MCP 接入点：小智服务端/其它客户端出站连接，暴露 `ask_xiaoma`，读 `_meta` 声纹身份 |
 | `adapters/printer.py` | Linux CUPS 打印队列：PDF/图片/文本 + LibreOffice 转 Office（D61） |
 | `adapters/documents.py` | 读附件内容（表格/PDF/Word/文本）+ 临时目录跑模型写的 Python（D62） |
 | `adapters/shell.py` | 通用命令通道：`/data/work` 持久工作目录、清空环境变量、非 root（D62） |
 | `adapters/shell_worker.py` | 执行通道：以另一个 uid（容器里 `work`）跑模型的命令与代码，读不到正式库（D86） |
 | `adapters/web.py` | 上网查：DuckDuckGo 搜索 + 抓页面正文，不抓内网（D62） |
-| `infra/xiaozhi-server/` | 小智侧提醒桥：构建时锚点打补丁，订阅设备通道并调 `speak_txt` |
+| `infra/xiaozhi-server/` | **已停用（2026-11-30）**：原小智侧提醒桥，只留作回退；设备语音已由 `/xiaozhi/*` 接管 |
 | `infra/device-firmware/` | ESP32 固件补丁（待机保连接、开机自连、断线重连，D78） |
 | `infra/ubuntu/` | 迁移到 Ubuntu Server 的部署件：开机拉起 compose、加密备份的 systemd 单元 |
 | `infra/installer/` | 一键安装盘：官方 Ubuntu Server ISO → 带 autoinstall 的镜像；iLO（Redfish）挂载、一次性启动、装完找新机 |
-| `infra/xiaozhi-server/voiceprint/` | 声纹识别服务（voiceprint-api + MySQL）：小智认「谁在说话」，结果经 MCP `_meta` 透传给小马 |
+| `infra/xiaozhi-server/voiceprint/` | **已停用（2026-11-30）**：原声纹服务（voiceprint-api + MySQL）；现在声纹在小马进程里（`domain/speakers.py` + CAM++） |
 | `agent/entities.py` | 实体管理：新增、改名、别名、列表 |
 | `agent/synonyms.py` | 检索同义词：户号/账号、燃气/煤气等归一，只影响查询 |
 | `agent/legacy.py` | 旧数据迁移：记忆分类、日期解析、迁移计划 |
@@ -61,11 +61,15 @@
 
 ## 演进路线与架构约束
 
-当前优先语音设备真机（小智 + ESP32）与真机验收；Web 控制台、CLI 和既有服务端能力继续维护；Android App 与 RAG 延后。
+当前优先语音设备真机（ESP32 + 自建语音服务）与真机验收；Web 控制台、CLI 和既有服务端能力继续维护；Android App 与 RAG 延后。
 
-设备语音链路现在是**自建的第三方小智服务端**（`infra/xiaozhi-server`），它是部署件、不是小马的模块依赖：小马本身只提供 `/v1` 和 MCP 接入点，网页/手机/API 不装它也能用。终局是把语音管线（WS 协议、Opus、VAD、打断）做进小马，见 ROADMAP D57。
+设备语音**已经跑在小马自己身上**（2026-11-30 切完）：`POST /xiaozhi/ota/` 发 ws 地址和令牌，
+`WS /xiaozhi/v1/` 收上行 Opus、跑 sherpa-onnx 识别、silero VAD 收尾、CAM++ 声纹、edge-tts 出声，
+路由名沿用 `xiaozhi` 是因为**固件是上游 `78/xiaozhi-esp32` 加补丁**，协议不能改。
+`infra/xiaozhi-server/`（原第三方小智服务端 + 声纹服务）**已停、只留作回退**，
+不是小马的模块依赖。网页/手机/API 不装它也能用。
 
-「要不要结束会话」这类判断交给模型：小智 `exit_commands` 留空、模型调 `handle_exit_intent`；编排层也没有关键词预检（2026-11-27 去掉，见下「Agent 编排」）。
+「要不要结束会话」这类判断交给模型：小马把 `handle_exit_intent` 的 schema 直接给模型（设备链路由会话层收尾，见下「设备语音自建」）；编排层没有关键词预检（2026-11-27 去掉，见下「Agent 编排」）。
 
 ### 开发顺序
 
@@ -90,7 +94,8 @@
 
 ### 规划中的模块
 
-- `adapters/`：已有 `home.py` / `home_ws.py`（Home Assistant）、`mcp_endpoint.py`（小智）；
+- `adapters/`：已有 `home.py` / `home_ws.py`（Home Assistant）、`mcp_endpoint.py`（外部 MCP）、
+  `device_ws.py` / `device_asr.py` / `device_vad.py` / `device_audio.py`（自建设备语音，D96）；
   CLI 入口仍在 `main.py`、Web/API 在 `server.py`，尚未迁进 `adapters/`；MQTT 未做。
 - `rag/`：文档接入、分块、embedding、检索。
 
@@ -173,13 +178,13 @@ pytest tests -q
   服务器上的异地那份走 rclone：`infra/ubuntu/xiaoma-backup-upload.timer` 每天 04:10
   把 `backups/*.zip.enc` 传到 `onedrive:xiaoma-backup/`（用户级 timer + linger，
   只上传加密包、只增不删），细节见 `docs/backup.md`。
-- 设备联调探针在 `scripts/xiaozhi_probe.py`（合成一句话 → 走小智协议 → 打印识别与回答），搭建步骤见 `docs/xiaozhi-setup.md`。
+- 设备联调探针在 `scripts/xiaozhi_probe.py`（合成一句话 → 走小智协议 → 打印识别与回答），链路与验收步骤见 `docs/device-voice.md`。
 - 真机串口在 `scripts/device_serial.py`（只读，`--port /dev/ttyACM0` 或 `COM3`，`--grep`
   按关键字过滤）。设备插在服务器上时是 `/dev/ttyACM0`，`xiaoma` 要先进 `dialout` 组，
   否则用 `echo <口令> | sudo -S`。在外面也能这样看家里的设备状态。
 - 摄像头整条链用 `scripts/fake_camera_device.py --image 图.jpg`：假设备报工具、收调用、把图 POST 到
   `vision_explain`，验证 `tool_calls` 名字、设备驱动和播报。它先试 LAN 地址再退 `127.0.0.1`，
-  **不能替代**「另一台设备能不能连小智端口（当前 8400/8403）」的验证。
+  **不能替代**「另一台设备能不能连小马语音端口（当前 8208）」的验证。
 - 旧数据迁移：`python scripts/migrate_legacy.py`（默认 dry-run，`--apply` 才写入并自动备份）。迁移逻辑在 `agent/legacy.py`，测试在 `tests/test_legacy.py`。
 - 测试里用 `Memory(":memory:")` / `Items(":memory:")` / `AgentStore(":memory:")`，不要碰 `data/`。
 - 澄清测试在 `tests/test_clarify.py`；写提案在 `tests/test_propose.py`；确认流程在 `tests/test_confirm.py`；实体管理在 `tests/test_entities.py`；任务/事实在 `tests/test_tasks.py` / `tests/test_facts.py`；对话记录在 `tests/test_dialogue.py`，夜间提炼在 `tests/test_profile_miner.py`。
@@ -461,7 +466,7 @@ pytest tests -q
   （测试和单家庭部署都靠 monkeypatch 这几个名字）；给新空间加 store 时改
   `Space` 的属性，不要在各 handler 里各写一遍。新增数据接口一律
   `space: Space = Depends(current_space)`，别直接读模块级 `assistant`。
-  `/v1`（小智）和后台提醒/蒸馏仍只跑默认空间；`space_id` 不参与鉴权。
+  `/v1`（OpenAI 兼容入口）和后台提醒/蒸馏仍只跑默认空间；`space_id` 不参与鉴权。
 - `Memory` / `Items` / `Tasks` / `Facts` / `AgentStore` 的连接是 `check_same_thread=False`，所有数据库操作必须持有 `RLock`。
 - **改表结构走 `domain/migrate.py`**（2026-11-30）：每个库一个迁移清单、`PRAGMA user_version`
   记版本，动结构之前用 sqlite 的 `backup()` 在库旁留一份 `*.bak-时间戳`（每库只留最近
@@ -529,7 +534,7 @@ pytest tests -q
   不再「只走一条」。设备常连只说明连接在、不说明人在家——原来的单通道等于出门在外收不到。
   出声只交给一端：设备在念时网页那条**不带 mp3**（同一句在客厅响两遍很怪），设备不在线
   时网页接过 mp3；手机推送不看设备状态。去重仍靠 `reminded_at`，多端只改条数。
-- 设备通道是同一 SSE 端点的 `?role=device`（小智提醒桥用）；设备事件**不带 mp3**，设备用自己的 TTS 念。
+- 设备通道：自建语音链路（`/xiaozhi/v1` 的 `DeviceSession`）直接念；`?role=device` 那条 SSE 只给回退栈（小智提醒桥）用，设备事件**不带 mp3**，设备用自己的 TTS 念。
 - 桥的两条硬约束（D76，真机踩出来的）：①**说话前必须发 `{"type":"tts","state":"start"}`**
   ——固件只在 `kDeviceStateSpeaking` 时才解码收到的 Opus 包，不发 start 就只显示文字、没声音；
   ②**设备全断要立刻退订**——桥挂着 SSE 而设备已经没了，小马会把提醒投进空通道并标成已提醒，
@@ -559,9 +564,10 @@ pytest tests -q
 
 ### 设备语音自建（D96）
 
-- 目标是替掉小智服务端的语音管线（常驻 3.0GB、镜像 10.8GB），**不是**重写固件：
-  ESP32 仍跑小智固件，我们只把 OTA 应答里的地址指过来。协议形状以
-  `scripts/xiaozhi_probe.py`（可执行的客户端）和 `docs/device-voice.md` 为准。
+- 目标已经达成（2026-11-30）：小智服务端的语音管线（常驻 3.0GB、镜像 10.8GB）换成了
+  小马自己这套，**不是**重写固件：ESP32 仍跑小智固件，我们只把 OTA 应答里的地址指过来。
+  协议形状以 `scripts/xiaozhi_probe.py`（可执行的客户端）和 `docs/device-voice.md` 为准。
+  回退是小智那三个容器 `docker start` + `DEVICE_WS_URL` 指回 8400。
 - 入口：`POST /xiaozhi/ota/`（设备拿 ws 地址和令牌）+ `WS /xiaozhi/v1/`。
   `DEVICE_TOKEN` 为空时两个都关闭，和 `MCP_TOKEN` 同一条原则：能直接让设备说话的
   入口不能默认对外。令牌只在 OTA 应答体里，不写日志。
@@ -654,7 +660,7 @@ pytest tests -q
 - **别把 FunASR 装进设备链路**：同一个模型 PyTorch 版常驻 3.2GB，ONNX 版 413MB
   （2026-11-29 实测）。设备识别走 sherpa-onnx，`STT_ENABLED` 那条（FunASR，网页按住
   说话）是另一条链路，别混。
-- 切换和回退都靠 OTA 应答里的地址：设备指回小智 8403 就回到原栈，不用重刷固件。
+- 切换和回退都靠 OTA 应答里的地址：`.env` 的 `DEVICE_WS_URL` 指回小智 8400（并 `docker start` 那三个容器）就回到原栈，不用重刷固件。
 
 ### 设备待机屏（D85）
 

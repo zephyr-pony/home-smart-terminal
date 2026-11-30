@@ -1,5 +1,9 @@
 # 小智（xiaozhi-esp32-server）本地联调
 
+> **已停用（2026-11-30）**：设备语音由小马自己的 `/xiaozhi/ota/` + `/xiaozhi/v1/` 接管，
+> 这条小智服务端链路只在**回退**时用（`docker start xiaozhi-esp32-server` + 把
+> `DEVICE_WS_URL` 指回 8400）。现在该看的是 [device-voice.md](device-voice.md)。
+
 设备还没到之前，先用这条链路把「语音 → 识别 → 小马 → 播报」跑通。
 联调环境搭在这台 Windows 上，仓库之外，不参与 git。
 

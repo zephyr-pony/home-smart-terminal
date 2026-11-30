@@ -51,11 +51,12 @@
      `DEVICE_WS_URL` 指回 `ws://192.168.2.40:8400/xiaozhi/v1/` 再重建容器即可
 4. `idf.py -p COM<x> flash monitor`（Type-C 直接烧，不需要额外 USB-TTL）
 5. 首次启动进配网（AP `Xiaozhi-xxxx`），手机连上填 **2.4G** WiFi
-6. 设备连上后去小智服务端日志确认 `connection open` + 设备 ID；
-   `D:\xiaozhi-server\data\.config.yaml` 的 `server.websocket` 必须是
-   `ws://192.168.2.40:8400/xiaozhi/v1/`（设备是从服务端下发的地址，不是固件里写死的）
+6. 设备连上后看**小马的容器日志**：应出现 `🔌 设备连接 session=... device=<MAC>`；
+   连的是小马自己的服务（`:8208/xiaozhi/v1/`，地址由 OTA 应答下发，不是固件里写死的）。
+   想让设备回到小智那套（8403）不用重刷固件，见上面第 3 条的 `DEVICE_WS_URL`。
 
-> 小智侧配置见 `docs/xiaozhi-setup.md`；反向提醒的桥已经跑在同一进程，刷完固件就能收到。
+> 语音链路怎么跑见 `docs/device-voice.md`；小智服务端（`docs/xiaozhi-setup.md`）
+> 2026-11-30 起已停，只作回退。提醒从这条 WS 直投，刷完固件就能收到。
 
 ## 待机看板（D85）
 
@@ -179,8 +180,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\esp\flash_firmware.ps1 -P
 - [ ] **打断**：播报中说「停」/ 按 BOOT → 立即停；不应被自己的声音触发（AEC 生效）
 - [ ] AEC 对比：双击 BOOT 关掉 AEC，再试打断，确认「开着才不误触发」
 - [ ] 写操作：说「明天下午三点提醒我取快递」→ 确认/落库/回话与 `data/tasks.db` 一致
-- [ ] 反向提醒：造一条今天到期的物品，设备主动念；`/api/status` 里 `device_channels=1`
-- [ ] 通道互斥：设备在线时网页不弹、手机不推；关掉设备后回落到网页/push
+- [ ] 反向提醒：造一条今天到期的物品，设备主动念（D91 起设备/网页/推送同时投递，出声只交给一端）
+- [ ] 多端投递：设备在线时网页那条不带 mp3、手机推送照常；关掉设备后网页接过语音
 - [ ] 断网恢复：断开 WiFi / 停小马服务，设备给提示；恢复后自动重连不用重启
 - [ ] 续航与发热：满电连续对话 + 播放，记到自动关机的时长
 - [ ] 待机看板：待机显示时间/日期/天气/今天最急的一件事；说一句「今天没事」后那行要变；
@@ -188,8 +189,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\esp\flash_firmware.ps1 -P
 
 摄像头（方向已定，见 `docs/ROADMAP.md` §26；刷完固件即可验证）：
 
-- [ ] **先验网络**：手机（关 Tailscale）打开 `http://<PC-IP>:8403/xiaozhi/ota/` 应返回 JSON；
-      `ws://<PC-IP>:8400` 也要能连。本机访问自己的 LAN IP 会超时（Docker Desktop 转发），不能当判据
+- [ ] **先验网络**：手机（关 Tailscale）打开 `http://<PC-IP>:8208/xiaozhi/ota/` 应返回 JSON；
+      `ws://<PC-IP>:8208` 也要能连。本机访问自己的 LAN IP 会超时（Docker Desktop 转发），不能当判据
 - [ ] 看 monitor 里 sensor 探测到的型号（确认 200W 版本实际是哪颗）
 - [ ] 说「看看桌上有什么」→ 屏幕出现 `% self_camera_take_photo`，3–5 秒内播报
 - [ ] 记「拍照 → 开口」的实测耗时，和纯文字对比

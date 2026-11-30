@@ -2068,7 +2068,9 @@ async def api_status(space: Space = Depends(current_space),
         "dropped_events": dropped_events,  # SSE 队列满导致丢弃的事件数
         "push_enabled": bool(push_sender is not None and push_sender.available),
         "push_subscriptions": push_count,
-        "device_channels": len(_device_subscribers),  # 小智提醒桥接器在线数
+        "device_channels": len(_device_subscribers),  # SSE 设备订阅数（回退栈的小智桥）
+        "device_sessions": len(device_sessions),  # 自建语音链路上在线的设备数（D96）
+        "device_online": bool(device_sessions or _device_subscribers),
         "sessions": len(space.assistant.sessions),
         "space_id": space.id,
         "runtime": runtime,  # 跑多久 / 数据多大 / 磁盘还剩多少（D67）

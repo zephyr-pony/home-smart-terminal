@@ -462,10 +462,13 @@ def test_status_exposes_drop_counter(monkeypatch):
     monkeypatch.setattr(server, "due_items", [])
     monkeypatch.setattr(server, "due_tasks", [])
     monkeypatch.setattr(server, "_device_subscribers", {object(), object()})
+    monkeypatch.setattr(server, "device_sessions", {object()})
     client = TestClient(server.app)
     body = client.get("/api/status", headers={"Authorization": "Bearer secret"}).json()
     assert body["dropped_events"] == 7
     assert body["device_channels"] == 2
+    assert body["device_sessions"] == 1
+    assert body["device_online"] is True
     assert body["due_items"] == []
     assert body["due_tasks"] == []
     assert body["task_count"] == 0

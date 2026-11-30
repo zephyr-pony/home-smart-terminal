@@ -40,7 +40,7 @@
 - 🔁 **周期提醒**：说「每天八点吃药」「每周三下午三点开会」「每月1号交房租」，到点才提醒；完成只跳过这一次，取消才停整个系列
 - 🗣️ **软提醒**（D81）：该准点的事照常响（吃药、出门、开会），牛奶过期 / 取快递这类则等你聊天时顺口提一句，由你当场定「办了 / 往后放」；到 20:30 还没机会说，才兜底播报一次。提醒那句话由模型拿事实组织，不是模板句
 - 🏠 **设备主动提醒**（Home Assistant）：滤芯余量、故障码巡检，门铃/门锁事件秒级推送；门锁会说清「爸爸用指纹开了门」「妈妈刷脸开了门」「门从里面打开了」，还会报撬锁、频繁开锁失败、门未关 / 门虚掩
-- 🔌 **客厅语音终端**（小智 + ESP32）：唤醒、对话、反向提醒、拍照问答；MCP 接入点与 OpenAI 兼容 `/v1` 两种接法，终端待机也不断线。要不要结束会话（「再见」「先这样」）由模型判断，不靠关键词
+- 🔌 **客厅语音终端**（ESP32 + 自建语音服务）：唤醒、对话、反向提醒、拍照问答；VAD / 识别 / 声纹 / 出声都跑在小马自己的服务里（`/xiaozhi/ota` + `/xiaozhi/v1`），终端待机也不断线。要不要结束会话（「再见」「先这样」）由模型判断，不靠关键词
 - 🖥️ **Web 看板**（D82）：打开网页先看见今天要办的事、家里状态和天气，点条目直接办掉；聊天收成浮层，点右下角或按住说话才出来。四套暖色主题可切（默认暖米），觉得晚上太亮可以开「19:00 后自动切暖深」
 - 📟 **待机小看板**（D85）：ESP32 待机时不只一个表情图标——暖米底色上显示时间、日期、农历、天气（含体感温度和风力）和今天最急的两件事（「取快递 · 逾期 3 天」），全屏只有一个时间；整机配色跟网页控制台一致；说话、提醒、配网时自动退回原来的界面
 - 🖨️ **打印**（D61）：网页/手机传文件 → 说要求 → 确认 → 远程 CUPS 出纸；Office 转 PDF，纯文本含中文自动转 PDF（D77）
@@ -61,7 +61,7 @@
 3. RAG + 地图、公交、天气等本地生活工具
 4. 统一网关与多渠道接入
 
-> 当前优先：语音设备（小智 + ESP32）已上真机，正在做迁移到 Ubuntu Server 的部署件与运维；Web 控制台与 CLI 已落地并继续维护；Android App 与 RAG 延后。
+> 当前优先：语音设备（ESP32 + 自建语音服务）已上真机，正在做迁移到 Ubuntu Server 的部署件与运维；Web 控制台与 CLI 已落地并继续维护；Android App 与 RAG 延后。
 > 配置页只允许白名单字段写入本地 `.env`，密钥不会返回前端；保存后重启服务端生效。
 
 ### 设计取向
@@ -81,7 +81,7 @@
 
 ```
 输入（语音 / 文字）
-   ↓  （语音先经 FunASR 识别）
+   ↓  （语音识别：设备链路走 sherpa-onnx，网页录音走 FunASR）
 Agent：LLM 按 function calling 自主决策调哪个工具
    ├─ memory_* / fact_* / entity_*   → 记 / 查家庭事实、结构化信息与别名
    ├─ item_* / task_*                → 物品到期、账单 / 日程 / 提醒（软 / 硬）
@@ -221,7 +221,7 @@ docker compose up -d --build
   加完从**手机或另一台电脑**访问 `http://<这台机器 IP>:8208` 验证；
   宿主机自己访问自己的局域网 IP 可能超时（WSL 镜像模式的 hairpin），这不算失败。
   如果 Hyper-V 规则加了还是连不上（本机实测：WSL 监听只在 VM 里，Windows 侧没有监听），
-  再补一条 Windows 端口转发，和小智的 8400/8403 同样做法：
+  再补一条 Windows 端口转发（设备语音入口，固件 OTA 指向这里，见 `docs/device-voice.md`）：
   ```powershell
   # 管理员 PowerShell；listenaddress 换成这台机器的局域网 IP
   netsh interface portproxy add v4tov4 listenaddress=192.168.2.40 listenport=8208 connectaddress=127.0.0.1 connectport=8208
@@ -236,7 +236,7 @@ docker compose up -d --build
 | 接口 | 方法 | 说明 |
 |---|---|---|
 | `/healthz` | GET | 探活，**不需要鉴权**，只回 `{"ok": true}`（容器/反代用） |
-| `/api/status` | GET | 状态、记忆/物品/任务数量和当前到期提醒（`due_items` / `due_tasks`）；`runtime` 里有运行时长、数据大小、磁盘剩余 |
+| `/api/status` | GET | 状态、记忆/物品/任务数量和当前到期提醒（`due_items` / `due_tasks`）；`device_sessions` / `device_online` 看设备在不在线，`runtime` 里有运行时长、数据大小、磁盘剩余 |
 | `/api/board` | GET | 看板一次拿全：今天到期/逾期、已办、家里设备、打印机、最近记忆与打印、天气；30 秒缓存，`refresh=1` 跳过 |
 | `/api/display` | GET | ESP32 待机屏的只读数据：天气（含体感/风力）+ 农历 + 今天最急的两件事 + 还有几件；请求头 `X-Display-Token`，需在 `.env` 设 `DISPLAY_TOKEN` |
 | `/api/weather` | GET | 结构化天气（现在 + 三天），10 分钟缓存；还没设城市或上游失败回 `ok=false`，网页据此隐藏天气块 |
@@ -269,14 +269,18 @@ docker compose up -d --build
 | `/api/asr` | POST | 设备网关：WAV → 文本（只识别，不进 Agent） |
 | `/api/tts` | POST | 设备网关：`{text}` → mp3 字节 |
 | `/api/ask` | POST | 设备网关：`{text, client_id, want_audio}` → Agent 回复（ask_xiaoma 的后端） |
-| `/v1/chat/completions` | POST | 小智 / ESP32 的 OpenAI 兼容入口：带工具时回 `tool_calls`（拍照），带图时走视觉问答 |
-| `/api/events` | GET | SSE 事件流，主动推送提醒；`?role=device` 给小智提醒桥（设备自己念，不带 mp3） |
+| `/v1/chat/completions` | POST | OpenAI 兼容入口（给小智服务端 / 其它客户端用）：带工具时回 `tool_calls`（拍照），带图时走视觉问答 |
+| `/api/events` | GET | SSE 事件流，主动推送提醒；`?role=device` 只剩回退栈（小智提醒桥）会用，设备语音已走自建的 `/xiaozhi/v1` |
 
 配置 `API_TOKEN` 后，除 `/healthz` 外所有接口都需要请求头 `Authorization: Bearer <API_TOKEN>`。当前服务端限制文本 2000 字符、音频 10MB/30 秒；Web 页面会保存并自动发送 Token。
 
 > `/api/events` 返回 `text/event-stream`；因浏览器 `EventSource` 无法携带请求头，Web 客户端改用 `fetch` 流式读取以便统一鉴权。
 
-### 设备网关接口（小智 / ESP32）
+### 兼容接口（小智服务端 / ESP32）
+
+> 客厅设备现在走自建语音链路（`/xiaozhi/ota` + `/xiaozhi/v1`，见
+> [`docs/device-voice.md`](docs/device-voice.md)）。下面这组是给**回退栈**和外部客户端留的：
+> 小智服务端（若 `docker start` 回来）和任何 OpenAI 兼容客户端都能用。
 
 给语音终端用的三个内部接口，都要 `Authorization: Bearer <API_TOKEN>`：
 
@@ -303,17 +307,20 @@ curl -X POST http://127.0.0.1:8200/api/ask \
 - `want_audio: true` 会让 `/api/ask` 额外返回 base64 mp3
 - `/api/asr` 只识别，不触发 Agent；`/api/tts` 失败会自动重试一次
 
-#### MCP 接入点（小智出站连接）
+#### MCP 接入点（外部客户端出站连接）
 
-小智服务端作为 **MCP 客户端**，出站连到小马，把小马注册成一个工具 `ask_xiaoma`：
+小智服务端（或别的 MCP 客户端）作为 **MCP 客户端**，出站连到小马，把小马注册成一个工具 `ask_xiaoma`：
 
 ```
 ws://<小马 IP>:8200/mcp_endpoint/mcp/?token=<MCP_TOKEN>
 ```
 
+> 客厅设备 2026-11-30 起不再经过这里（设备语音直接走 `/xiaozhi/v1`），这个接入点留给外部客户端；
+> `MCP_TOKEN` 为空时它整体关闭。
+
 - `MCP_TOKEN` 留空则接入点关闭；非空时用查询参数鉴权
 - 传输是裸 JSON-RPC 2.0（`initialize` / `tools/list` / `tools/call`），不用官方 MCP SDK
-- 小智的声纹识别结果在 `tools/call` 的 `params._meta` 里（`speakerId` / `speakerName`），
+- 客户端若在 `tools/call` 的 `params._meta` 里带 `speakerId` / `speakerName`（小智的声纹识别结果），
   小马只拿它**分会话上下文**，不作安全凭据
 - 自带探针（按小智报文形状发一遍）：
 
@@ -326,27 +333,25 @@ python scripts/mcp_probe.py --token <MCP_TOKEN> \
 
 #### 摄像头（拍照问答）
 
-设备带摄像头时（如立创·实战派 S3），小智会把 `self.camera.take_photo` 作为工具交给 LLM。
-小马这边要做的只有两步：
+设备带摄像头时（如立创·实战派 S3），拍照链路按设备连的是哪套服务端分两种：
 
-1. 说「看看桌上有什么」→ `/v1/chat/completions` 回一个 `tool_calls`（`finish_reason=tool_calls`），
-   参数是 `{"question": "桌上有什么"}`；
-2. 设备拍完把图 POST 到小智的视觉端点，那边转给小马的 `/v1`（`image_url`），小马用同一个模型
-   看图回答，设备直接播报。
+- **自建语音链路（现在跑着的）**：模型调用设备工具 `self.camera.take_photo`
+  （透传时点换下划线，`self_camera_take_photo`），小马在同一个 WS 上发 `tools/call`；
+  设备拍完把 JPEG `POST /xiaozhi/vision/`（`Bearer DEVICE_TOKEN`），小马转 data URL 交给
+  视觉模型，**响应体是回答的 JSON 字符串**（设备原样当工具结果用）。
+- **`/v1` 兼容入口（回退栈 / 外部客户端）**：`/v1/chat/completions` 回一个
+  `tool_calls`（`finish_reason=tool_calls`），参数是 `{"question": "桌上有什么"}`；
+  设备拍完把图发到客户端的视觉端点，再由它带着 `image_url` 调 `/v1`。
 
 要点：
 
-- 只有请求里的 `tools` 含 `self.camera.take_photo` 时，模型才看得见 `camera_look`
+- 只有请求里的 `tools` 含拍照工具时，模型才看得见 `camera_look`
   （网页 / CLI 没有摄像头，不会说「我看到了」）
-- 小智会把工具名里的点换成下划线（`self_camera_take_photo`）；小马回 `tool_calls` 时用它给的
-  那个名字，否则小智查不到工具
+- 工具名的点要归一化；回 `tool_calls` 时用客户端给的那个名字，否则它查不到工具
 - 图片不进记忆、不落盘、日志不打印 base64；画面里有人也不做身份推断
-- 小智侧需要 `Intent: function_call`、`server.vision_explain`、`VLLM` 三项配置，
-  见 [docs/ROADMAP.md §26](docs/ROADMAP.md)
-- **没有硬件也能验整条链**：`python scripts/fake_camera_device.py --image 一张测试图.jpg` 会当一台带
-  摄像头的设备连上去，报工具、收调用、把图 POST 到视觉端点，最后打印服务端念出来的话。
-  脚本先按服务端下发的 LAN 地址试，不通再退到 `127.0.0.1`（Docker Desktop 的转发在本机上只对
-  loopback 生效），所以它不能替代「另一台设备能不能连」的验证
+- 没有硬件也能验整条链：`python scripts/fake_camera_device.py --image 一张测试图.jpg`
+  （协议形状对着小智固件做的假设备，报工具、收调用、把图 POST 到视觉端点，打印服务端念出来的话；
+  它先试 LAN 地址再退 `127.0.0.1`，不能替代「另一台设备能不能连」的验证）
 
 ## 到期提醒
 
@@ -591,10 +596,10 @@ Web Push 也走同一个入口（见上一节）。
 ├── tts.py           # Edge TTS 语音合成
 ├── agent/           # 澄清 / 提案 / 确认 / 护栏 / 回复校验 / 蒸馏 / 画像提炼 / 设备巡检
 ├── domain/          # 领域层：实体 / 待澄清 / 提案 / 任务 / 事实 / 空间 / 打印 / 对话记录
-├── adapters/        # Home Assistant、打印机（CUPS）、文档、命令、上网、小智 MCP
+├── adapters/        # Home Assistant、打印机（CUPS）、文档、命令、上网、设备语音、小智 MCP
 ├── static/index.html # Web 客户端（单文件，无构建）
-├── infra/           # 部署件：小智提醒桥补丁、ESP32 固件补丁、Ubuntu 部署、一键安装盘
-├── docs/            # ROADMAP、changes、备份/小智/提醒等文档
+├── infra/           # 部署件：ESP32 固件补丁、Ubuntu 部署、一键安装盘（小智服务端补丁已停用，只作回退）
+├── docs/            # ROADMAP、changes、设备语音/备份/提醒等文档
 ├── scripts/
 │   ├── backup.py             # 数据备份 / 校验 / 恢复（见 docs/backup.md）
 │   ├── backup_docker.py      # 命名卷备份 / 恢复（容器里走 sqlite 热备）

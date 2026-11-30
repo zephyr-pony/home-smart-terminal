@@ -134,7 +134,7 @@ SILENCE_DURATION = _get_float("SILENCE_DURATION", 1.2)
 SERVER_HOST = _get("SERVER_HOST", "127.0.0.1")
 SERVER_PORT = _get_int("SERVER_PORT", 8000)
 API_TOKEN = _get("API_TOKEN", "")
-# MCP 接入点（小智设备端出站连接）。空 = 不启用，避免默认开一个能写库的入口
+# MCP 接入点（外部 MCP 客户端出站连接，如小智服务端）。空 = 不启用，避免默认开一个能写库的入口
 MCP_TOKEN = _get("MCP_TOKEN", "")
 # 设备待机屏只读接口（时间/天气/今天待办）。空 = 不启用；单独一个令牌，
 # 别把完整 API_TOKEN 编进固件——设备丢了也只泄露「今天有什么事」。
