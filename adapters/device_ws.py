@@ -60,12 +60,15 @@ TTS_STOP_MARGIN_SECONDS = 0.35
 # 下发音频时比播放快这么多。发太快设备的抖动缓冲会被撑爆（真机表现为「跳着说、
 # 少字」），发太慢又会断音。0.45 秒够扛局域网抖动，喊停也能在 0.5 秒内停住。
 PLAYBACK_LEAD_SECONDS = 0.45
-# 打断（播报中喊「停」）：连续这么多毫秒的语音就送去识别一次
-BARGE_IN_SPEECH_MS = 300
+# 打断（播报中喊「停」）：连续这么多毫秒的语音就送去识别一次。
+# 原来 300ms + 1.5 秒冷却，真机上喊几声「停」都赶不上一次识别（2026-11-30），
+# 缩短间隔、把窗口拉长，宁可多跑几次识别（RTF 0.03，一次几十毫秒）。
+BARGE_IN_SPEECH_MS = 200
 # 识别没命中打断词之后的冷却：同一句话别反复送识别
-BARGE_IN_COOLDOWN_SECONDS = 1.5
-# 送去识别的音频长度：1.5 秒够装下「停」「别说了」
-BARGE_IN_FRAMES = 25
+BARGE_IN_COOLDOWN_SECONDS = 1.0
+# 送去识别的音频长度：2.2 秒。窗口太短时用户那声「停」只占一小段，
+# 前面全是我们自己的回声，识别出来常是「行」「钱」这类噪声。
+BARGE_IN_FRAMES = 36
 # 算打断的话。判据放在**识别文本**上而不是「VAD 觉得有人说话」——扬声器漏音
 # 也会让 VAD 有反应，那种音频识别出来是「。」，不该把自己打断。
 INTERRUPT_WORDS = (
@@ -659,7 +662,9 @@ class DeviceSession:
 
     async def _run_barge_in(self):
         frames = list(self._barge_frames)
+        speech_ms = 0
         if self._barge_in is not None:
+            speech_ms = self._barge_in.speech_ms
             self._barge_in.reset()
         try:
             text = await asyncio.to_thread(self._transcribe, frames)
@@ -668,7 +673,11 @@ class DeviceSession:
         except Exception:
             text = ""
         text = str(text or "").strip()
-        print("✋ 播报中听到：%s" % (text or "（没听清）"), flush=True)
+        # 把检测到的语音时长也打出来：没触发打断时，分得清是「没听见人说话」
+        # 还是「听见了但没识别成『停』」
+        print("✋ 播报中听到：%s（%dms）" % (
+            text or "（没听清）", speech_ms,
+        ), flush=True)
         if not _is_interrupt(text):
             # 不是喊停：冷却一会儿再听，别把同一句话反复送识别
             self._barge_cooldown_until = time.monotonic() + BARGE_IN_COOLDOWN_SECONDS

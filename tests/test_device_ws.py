@@ -285,7 +285,7 @@ def test_device_vision_url_prefers_the_ota_base(monkeypatch):
 def test_ota_remembers_the_public_base(monkeypatch):
     _configure(monkeypatch)
     monkeypatch.setattr(server, "_device_public_bases", {})
-    monkeypatch.setattr(server, "_save_device_bases", lambda: None)
+    monkeypatch.setattr(server, "_save_device_bases", lambda **_kw: None)
     client = TestClient(server.app)
 
     client.post(
@@ -751,7 +751,7 @@ def test_realtime_mode_ends_the_turn_by_voice_activity(monkeypatch):
     fake = _configure(monkeypatch, stub="今天天气怎么样")
     monkeypatch.setattr(server.opus_codec, "available", lambda: True)
     monkeypatch.setattr(
-        server, "_new_endpointer", lambda: _FakeEndpointer(frames=3)
+        server, "_new_endpointer", lambda **_kw: _FakeEndpointer(frames=3)
     )
     client = TestClient(server.app)
 
@@ -775,7 +775,7 @@ def test_realtime_mode_without_vad_falls_back_to_a_time_slice(monkeypatch):
     """没有 VAD 模型也不能让设备一直干说：攒够兜底时长就先识别这一轮。"""
     fake = _configure(monkeypatch, stub="今天天气怎么样")
     monkeypatch.setattr(server.opus_codec, "available", lambda: True)
-    monkeypatch.setattr(server, "_new_endpointer", lambda: None)
+    monkeypatch.setattr(server, "_new_endpointer", lambda **_kw: None)
     monkeypatch.setattr(device_ws_module, "REALTIME_FALLBACK_MS", 120)
     client = TestClient(server.app)
 
@@ -799,7 +799,7 @@ def test_audio_during_our_own_playback_never_becomes_the_next_turn(monkeypatch):
     _configure(monkeypatch, stub="今天天气怎么样", assistant=fake)
     monkeypatch.setattr(server.opus_codec, "available", lambda: True)
     endpointer = _FakeEndpointer(frames=1)
-    monkeypatch.setattr(server, "_new_endpointer", lambda: endpointer)
+    monkeypatch.setattr(server, "_new_endpointer", lambda **_kw: endpointer)
     client = TestClient(server.app)
 
     with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
@@ -1186,7 +1186,7 @@ def test_question_right_after_the_wake_word_is_still_answered(monkeypatch):
     monkeypatch.setattr(server.device_asr, "available", lambda: True)
     monkeypatch.setattr(server, "_device_transcribe",
                         lambda frames: "今天天气怎么样")
-    monkeypatch.setattr(server, "_new_endpointer", lambda: _FakeEndpointer(frames=2))
+    monkeypatch.setattr(server, "_new_endpointer", lambda **_kw: _FakeEndpointer(frames=2))
     client = TestClient(server.app)
 
     with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:

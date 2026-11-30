@@ -30,10 +30,13 @@ class Endpointer:
     """按帧判断一句话有没有说完。只处理一帧，不看全局（方便单测）。"""
 
     def __init__(self, model_path, silence_ms=DEFAULT_SILENCE_MS,
-                 min_speech_ms=MIN_SPEECH_MS, log=None):
+                 min_speech_ms=MIN_SPEECH_MS, threshold=0.5, log=None):
         self.model_path = model_path or ""
         self.silence_ms = max(FRAME_MS, int(silence_ms or DEFAULT_SILENCE_MS))
         self.min_speech_ms = max(0, int(min_speech_ms))
+        # 播报中判「喊停」的实例用更低的门槛：扬声器在响，人声被压得比正常小声，
+        # 0.5 会漏掉（2026-11-30 真机：喊了几声「停」都没触发识别）
+        self.threshold = float(threshold or 0.5)
         self.log = log
         self._vad = None
         self._decoder = None
@@ -125,7 +128,7 @@ class Endpointer:
 
             config = sherpa_onnx.VadModelConfig()
             config.silero_vad.model = self.model_path
-            config.silero_vad.threshold = 0.5
+            config.silero_vad.threshold = self.threshold
             config.sample_rate = SAMPLE_RATE
             config.num_threads = 1
             self._vad = sherpa_onnx.VoiceActivityDetector(config, 30)

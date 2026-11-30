@@ -1335,9 +1335,11 @@ speaker_embedder = SpeakerEmbedder(DEVICE_SPEAKER_MODEL)
 speakers = Speakers(SPEAKERS_DB_PATH, DEVICE_SPEAKER_THRESHOLD)
 
 
-def _new_endpointer():
+def _new_endpointer(threshold=0.5):
     """每条连接一个：VAD 有内部状态（说话/静音计时），不能跨连接共用。"""
-    return device_vad.Endpointer(DEVICE_VAD_MODEL, DEVICE_VAD_SILENCE_MS)
+    return device_vad.Endpointer(
+        DEVICE_VAD_MODEL, DEVICE_VAD_SILENCE_MS, threshold=threshold,
+    )
 
 
 def _device_transcribe(frames):
@@ -2004,7 +2006,8 @@ async def device_voice_ws(websocket: WebSocket):
     # 播报中判「喊停」：要识别，所以没有 ASR 就不做（宁可不打断，也别被自己打断）
     barge_in = None
     if endpointer is not None and transcribe is not None:
-        barge_in = _new_endpointer()
+        # 播报时扬声器在响，人声比平时小；门槛比收尾那个低一档才听得见「停」
+        barge_in = _new_endpointer(threshold=0.35)
         if not barge_in.available():
             barge_in = None
     wake_words = [
