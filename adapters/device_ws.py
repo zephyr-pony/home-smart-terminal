@@ -24,6 +24,8 @@ import threading
 import time
 import uuid
 
+from agent.speech import plain_text
+
 HELLO_TIMEOUT_SECONDS = 15
 # 下行音频参数：和小智上游一致（Edge TTS 原生 24k），设备按这个解
 DOWNLINK_SAMPLE_RATE = 24000
@@ -867,6 +869,11 @@ class DeviceSession:
                 "url": self._vision["url"],
                 "token": self._vision.get("token") or "",
             }
+        if vision:
+            # 设备拍照后往这个地址传，出错时对不上是地址还是网络
+            print("🛠 看图地址：%s" % vision["url"], flush=True)
+        else:
+            print("⚠️ 没配看图地址：设备拍照会传不上来", flush=True)
         try:
             await self._mcp_request("initialize", {
                 "protocolVersion": "2024-11-05",
@@ -929,7 +936,12 @@ class DeviceSession:
             {"name": name, "arguments": arguments or {}},
             timeout=timeout,
         )
-        return tool_result_text(result)
+        text = tool_result_text(result)
+        # 设备侧失败（比如照片传不上来）只有这一行能看见，别吞掉
+        print("🛠 设备工具 %s -> %s" % (
+            name, str(text).replace("\n", " ")[:160],
+        ), flush=True)
+        return text
 
     def _device_execute(self, name, args):
         """给 agent loop 用的同步入口（那一轮跑在 worker 线程里）。"""
@@ -1205,6 +1217,8 @@ class DeviceSession:
         self._barge_frames = []
         if self._barge_in is not None:
             self._barge_in.reset()
+        # 字幕和音频都念纯文本：模型爱用 **加粗** 和列表，念出来是「星号」
+        text = plain_text(text)
         state = {"started": False, "duration": 0.0, "playing_since": None}
         streams = []
         try:
@@ -1260,6 +1274,10 @@ class DeviceSession:
             async for sentence in queued():
                 if self._interrupt:
                     break
+                # 流式这一路逐句过来，同样去掉 Markdown 记号再上屏/合成
+                sentence = plain_text(sentence)
+                if not sentence.strip():
+                    continue
                 if not llm_sent:
                     # 固件的 llm 事件只取 emotion；字幕走每句的 sentence_start。
                     # 等真有句子再发：一句都没有时（工具调用、被闸门拦下）不要

@@ -13,6 +13,7 @@ import edge_tts
 import tempfile
 import os
 
+from agent.speech import plain_text
 from config import TTS_VOICE
 
 
@@ -62,6 +63,9 @@ class TTS:
         """
         if not text or not text.strip():
             return
+        text = plain_text(text)
+        if not text.strip():
+            return
         communicate = edge_tts.Communicate(text, self.voice)
         async for chunk in communicate.stream():
             if chunk["type"] == "audio" and chunk["data"]:
@@ -105,5 +109,5 @@ class TTS:
 
     async def _synthesize(self, text, output_path):
         """异步合成语音到文件。"""
-        communicate = edge_tts.Communicate(text, self.voice)
+        communicate = edge_tts.Communicate(plain_text(text), self.voice)
         await communicate.save(output_path)
