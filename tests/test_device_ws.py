@@ -826,6 +826,84 @@ def test_only_real_characters_count_as_heard_text():
     assert not device_ws_module._has_content("   ")
 
 
+def test_take_sentences_keeps_the_unfinished_tail():
+    assert device_ws_module.take_sentences("好的。明天") == (["好的。"], "明天")
+    assert device_ws_module.take_sentences("好的") == ([], "好的")
+    assert device_ws_module.take_sentences("") == ([], "")
+    long_text = "字" * 70
+    sentences, rest = device_ws_module.take_sentences(long_text)
+    assert sentences and rest == "字" * 10
+
+
+def test_streamed_reply_is_played_sentence_by_sentence():
+    """流式回答：模型给一句，这边合成一句播一句，最后不重复。"""
+    spoken = []
+    calls = []
+
+    async def audio(sentence):
+        spoken.append(sentence)
+        yield b"\x01"
+
+    def ask(text, speaker=None, tools=None, execute=None, task_id=None,
+            item_id=None, on_delta=None):
+        calls.append(on_delta is not None)
+        on_delta("第一句。")
+        on_delta("第二句")
+        return {"reply": "第一句。第二句。"}
+
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), ask, stub_text="说话", speak_audio=audio,
+    )
+    session.session_id = "s-stream"
+
+    async def main():
+        session._event_loop = asyncio.get_running_loop()
+        await session._run_turn()
+        if session._idle_task is not None:
+            session._idle_task.cancel()
+
+    asyncio.run(main())
+
+    assert calls == [True]
+    assert spoken == ["第一句。", "第二句。"]
+    kinds = [(event.get("type"), event.get("state"))
+             for event in session.websocket.sent]
+    assert kinds.count(("tts", "start")) == 1
+    assert kinds.count(("tts", "stop")) == 1
+
+
+def test_streaming_can_be_switched_off():
+    """DEVICE_STREAM_REPLY=0 时退回整段播报，行为与以前一致。"""
+    calls = []
+    spoken = []
+
+    async def audio(sentence):
+        spoken.append(sentence)
+        yield b"\x01"
+
+    def ask(text, speaker=None, tools=None, execute=None, task_id=None,
+            item_id=None, on_delta=None):
+        calls.append(on_delta)
+        return {"reply": "第一句。第二句。"}
+
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), ask, stub_text="说话", speak_audio=audio,
+        stream_reply=False,
+    )
+    session.session_id = "s-stream"
+
+    async def main():
+        session._event_loop = asyncio.get_running_loop()
+        await session._run_turn()
+        if session._idle_task is not None:
+            session._idle_task.cancel()
+
+    asyncio.run(main())
+
+    assert calls == [None]
+    assert spoken == ["第一句。", "第二句。"]
+
+
 def test_tts_stop_waits_until_the_audio_is_almost_done():
     """发完包就发 tts stop 会把最后一句砍掉（真机：说一半停了）：
     设备收到 stop 就从「说话中」切「聆听中」。"""
@@ -836,7 +914,7 @@ def test_tts_stop_waits_until_the_audio_is_almost_done():
             yield b"\x09"
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None: {"reply": ""}, speak_audio=audio,
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""}, speak_audio=audio,
     )
     session.session_id = "s"
 
@@ -867,7 +945,7 @@ def test_shouting_stop_during_playback_cuts_the_reply_off():
             await asyncio.sleep(0.01)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None: {"reply": ""},
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""},
         transcribe=lambda frames: "停", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -902,7 +980,7 @@ def test_playback_audio_that_is_not_an_interrupt_keeps_playing():
             await asyncio.sleep(0.005)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None: {"reply": ""},
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""},
         transcribe=lambda frames: "。", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -937,7 +1015,7 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
     """服务端主动播报：没有 stt、不进模型，念完下发 session idle 但不断连接。"""
     websocket = _FakeWebSocket()
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None: {"reply": ""}, client_id="device:aa:bb",
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""}, client_id="device:aa:bb",
     )
     session.session_id = "s-reminder"
 
@@ -960,7 +1038,7 @@ def test_reminder_binds_the_next_turn_to_that_task():
     calls = []
 
     def ask(text, speaker=None, tools=None, execute=None, task_id=None,
-            item_id=None):
+            item_id=None, on_delta=None):
         calls.append((text, task_id, item_id))
         return {"type": "task", "action": "complete", "reply": "好，这条办完了。"}
 
@@ -996,7 +1074,7 @@ def test_item_reminder_binds_the_next_turn_to_that_item():
     calls = []
 
     def ask(text, speaker=None, tools=None, execute=None, task_id=None,
-            item_id=None):
+            item_id=None, on_delta=None):
         calls.append((text, task_id, item_id))
         return {"type": "chat", "action": "delete", "reply": "好，删掉了。"}
 

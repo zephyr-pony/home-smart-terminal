@@ -167,6 +167,10 @@ DEVICE_SPEAKER_MODEL = _get(
 )
 # 余弦相似度阈值：认不出比叫错人好，别为了「都能认出来」调低
 DEVICE_SPEAKER_THRESHOLD = _get_float("DEVICE_SPEAKER_THRESHOLD", 0.65)
+# 流式播报（2026-11-30，B 方案）：只对「这一轮确定没有写入」的最终回答边生成
+# 边合成；第一轮不流（模型可能在同一条消息里边说边调写工具）。播放管线出问题时
+# 设 0 退回整段播报，行为与以前一致。
+DEVICE_STREAM_REPLY = _get_bool("DEVICE_STREAM_REPLY", True)
 # 唤醒词文本（阶段④）：设备唤醒后把命中的那个词当第一条话发上来，
 # 不能当成用户请求丢给模型。逗号分隔，和固件 sdkconfig 里那几组对应。
 DEVICE_WAKE_WORDS = _get("DEVICE_WAKE_WORDS", "小马,小马小马,你好小马,小牛马")

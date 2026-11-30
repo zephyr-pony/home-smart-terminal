@@ -733,7 +733,8 @@ class UploadAssistant:
                 "error": "连不上 CUPS（192.168.1.15:631）"}
 
     def process_text(self, text, client_id=None, task_id=None, attachment=None,
-                     allow_subagent=False, item_id=None):
+                     allow_subagent=False, item_id=None, on_delta=None,
+                     stream_from_round=0):
         self.attachments.append(attachment)
         return {"type": "chat", "reply": "好"}
 

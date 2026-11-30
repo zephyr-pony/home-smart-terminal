@@ -65,7 +65,8 @@ class FakeAssistant:
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
                      task_id=None, attachment=None, extra_tools=None,
-                     allow_subagent=False, item_id=None):
+                     allow_subagent=False, item_id=None,
+                     stream_from_round=0):
         self.seen_device_camera = device_camera
         self.seen_extra_tools = extra_tools
         self.seen_attachment = attachment
@@ -1229,7 +1230,8 @@ class StreamingAssistant(FakeAssistant):
     """模拟 agent 分两段吐出内容。"""
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None, item_id=None):
+                     task_id=None, extra_tools=None, item_id=None,
+                     stream_from_round=0):
         if on_delta is not None:
             on_delta("第一句。")
             on_delta("第二句。")
@@ -1258,7 +1260,8 @@ def test_chat_completions_stream_emits_multiple_chunks(monkeypatch):
 def test_chat_completions_stream_survives_agent_error(monkeypatch):
     class BrokenAssistant(FakeAssistant):
         def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None, item_id=None):
+                     task_id=None, extra_tools=None, item_id=None,
+                     stream_from_round=0):
             raise RuntimeError("boom")
 
     monkeypatch.setattr(server, "API_TOKEN", "secret")
@@ -1474,7 +1477,8 @@ class CameraAssistant(FakeAssistant):
     """模拟带摄像头时 agent 的决定：这一轮交给设备拍，不生成回复。"""
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None, item_id=None):
+                     task_id=None, extra_tools=None, item_id=None,
+                     stream_from_round=0):
         self.seen_device_camera = device_camera
         return {
             "type": "device_call", "reply": "",
@@ -1572,7 +1576,8 @@ class ExitAssistant(FakeAssistant):
         self.seen_extra_tools = None
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None, item_id=None):
+                     task_id=None, extra_tools=None, item_id=None,
+                     stream_from_round=0):
         self.seen_extra_tools = extra_tools
         return {
             "type": "device_call", "reply": "",

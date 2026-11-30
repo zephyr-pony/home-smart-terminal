@@ -47,6 +47,7 @@ from config import (
     DEVICE_VAD_SILENCE_MS,
     DEVICE_SPEAKER_MODEL,
     DEVICE_SPEAKER_THRESHOLD,
+    DEVICE_STREAM_REPLY,
     DEVICE_WAKE_ACK,
     DEVICE_WAKE_WORDS,
     DEVICE_WS_URL,
@@ -1909,7 +1910,7 @@ async def device_voice_ws(websocket: WebSocket):
     client_id = "device:%s" % (device_id or "unknown")
 
     def ask(text, speaker=None, device_tools=None, device_execute=None,
-            task_id=None, item_id=None):
+            task_id=None, item_id=None, on_delta=None):
         schemas = list(device_tools or [])
         return assistant.process_text(
             text, client_id,
@@ -1919,6 +1920,9 @@ async def device_voice_ws(websocket: WebSocket):
             device_tool_names={t["function"]["name"] for t in schemas},
             task_id=task_id,
             item_id=item_id,
+            on_delta=on_delta,
+            # 设备从第二轮才开始流：第一轮可能边说边调写工具（B 方案）
+            stream_from_round=1 if on_delta is not None else 0,
         )
 
     def identify(frames):
@@ -1972,6 +1976,7 @@ async def device_voice_ws(websocket: WebSocket):
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
         endpointer=endpointer, barge_in=barge_in,
         identify=identify, enroll=enroll,
+        stream_reply=DEVICE_STREAM_REPLY,
         vision={
             "url": _device_vision_url(websocket.headers.get("host")),
             "token": DEVICE_TOKEN,

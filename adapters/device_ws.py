@@ -20,6 +20,7 @@ import concurrent.futures
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 
@@ -229,6 +230,79 @@ def split_sentences(text, max_chars=MAX_SENTENCE_CHARS):
     return sentences
 
 
+def take_sentences(buffer, max_chars=MAX_SENTENCE_CHARS):
+    """从流式缓冲里取「已经说得完」的句子，返回 (句子列表, 剩下的半句)。
+
+    完整 = 到句末标点/换行；或者已经长到一句的上限（模型一口气说 60 字没有
+    标点，不能一直攒着不播）。剩下的半句留在缓冲里，等后面的字。
+    """
+    text = str(buffer or "")
+    cut = max(text.rfind(mark) for mark in "。！？!?；;\n")
+    if cut < 0:
+        if len(text) < max_chars:
+            return [], text
+        cut = max_chars - 1
+    return split_sentences(text[:cut + 1]), text[cut + 1:]
+
+
+class ReplyStream:
+    """模型边生成、这边边播：把增量文字攒成整句送进播报队列。
+
+    `feed` 由 agent loop 在 worker 线程里调用，只碰字符串；句子经
+    `call_soon_threadsafe` 投回事件循环，由 `_speak_stream` 顺序播放。
+    只用于「这一轮确定没有写入」的最终回答（见 `stream_from_round`）。
+    """
+
+    def __init__(self, loop):
+        self._loop = loop
+        self.queue = asyncio.Queue()
+        self.text = ""
+        self._buffer = ""
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def feed(self, delta):
+        text = str(delta or "")
+        if not text:
+            return
+        with self._lock:
+            if self._closed:
+                return
+            self._buffer += text
+            self.text += text
+            sentences, self._buffer = take_sentences(self._buffer)
+        for sentence in sentences:
+            self._loop.call_soon_threadsafe(self.queue.put_nowait, sentence)
+
+    def finish(self, remainder=""):
+        """一轮结束：补上最终回复里没流到的部分，然后关队列（事件循环里调）。"""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._buffer += str(remainder or "")
+            self.text += str(remainder or "")
+            sentences, self._buffer = take_sentences(self._buffer)
+            if self._buffer.strip() and _has_content(self._buffer):
+                sentences.append(self._buffer.strip())
+            self._buffer = ""
+        for sentence in sentences:
+            self.queue.put_nowait(sentence)
+        self.queue.put_nowait(None)
+
+    def pending(self, final_text):
+        """最终回复里还没播的部分。
+
+        正常情况流式文字是最终回复的前缀（没有写入时 verify 只可能因为长数字
+        改整句，而那种句子前面已经被闸门拦下了）；对不上就整段补播，宁可重复
+        一句，也别缺内容。
+        """
+        text = str(final_text or "")
+        if text.startswith(self.text):
+            return text[len(self.text):]
+        return text
+
+
 class DeviceSession:
     """一条设备连接：握手、收上行音频、按事件下发 stt / llm / tts。
 
@@ -239,7 +313,8 @@ class DeviceSession:
     def __init__(self, websocket, ask, client_id="device:unknown",
                  stub_text="", transcribe=None, speak_audio=None,
                  wake_words=(), wake_ack="", endpointer=None, barge_in=None,
-                 identify=None, enroll=None, vision=None, log=None):
+                 identify=None, enroll=None, vision=None, stream_reply=True,
+                 log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -271,6 +346,9 @@ class DeviceSession:
         self._event_loop = None
         # 刚播报过的提醒：下一轮带上 task_id / item_id，「完成了」「扔了」才落对地方
         self._reminder_ref = None
+        # 流式播报（B 方案）：只对「确定没有写入」的最终回答边生成边播；
+        # 播放管线出问题时设 DEVICE_STREAM_REPLY=0 就退回整段播报。
+        self.stream_reply = bool(stream_reply)
         self._barge_frames = []
         self._barge_frames_limit = BARGE_IN_FRAMES
         self._barge_task = None
@@ -954,42 +1032,76 @@ class DeviceSession:
                 self.log.warning("声纹识别失败（这一轮不认人）：%s", exc)
                 speaker = None
 
+        stream = None
+        speak_task = None
+        if self.stream_reply and self._speak_audio is not None \
+                and self._event_loop is not None:
+            stream = ReplyStream(self._event_loop)
+            speak_task = asyncio.create_task(self._speak_stream(stream))
         try:
-            task_id, item_id = self._reminder_ids()
-            result = await asyncio.to_thread(
-                self._ask, text, speaker, self._device_tools, self._device_execute,
-                task_id, item_id,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            self.log.warning("设备一轮对话失败：%s", exc)
-            result = {"reply": "我这边出了点问题，再说一遍？"}
-        result = result or {}
-        # 这条提醒办完/取消/删掉就不必再绑着，免得下一句又被拉回那条
-        if result.get("action") in ("complete", "cancel", "delete"):
-            self._reminder_ref = None
-        reply = str(result.get("reply") or "").strip()
-        if result.get("type") == "device_call":
-            call = result.get("device_call") or {}
-            if str(call.get("name") or "") in ("handle_exit_intent",):
-                # 结束会话：把告别念完再回待机（连着 WebSocket，提醒照样能到）
-                arguments = call.get("arguments") or {}
-                goodbye = str(arguments.get("say_goodbye") or "").strip() \
-                    or "好，先这样，有事叫我。"
-                await self._speak(goodbye)
-                await self._go_standby()
-                return
-            if str(call.get("name") or "") == "speaker_enroll":
-                arguments = call.get("arguments") or {}
-                await self._enroll_speaker(
-                    str(arguments.get("name") or "").strip(), frames
+            try:
+                task_id, item_id = self._reminder_ids()
+                result = await asyncio.to_thread(
+                    self._ask, text, speaker, self._device_tools,
+                    self._device_execute, task_id, item_id,
+                    stream.feed if stream is not None else None,
                 )
-                return
-            # ④ 剩下的设备能力（拍照等）还没接：如实说，别假装拍了
-            reply = reply or "这个得设备自己来做，我还没接上。"
-        if reply:
-            await self._speak(reply)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.log.warning("设备一轮对话失败：%s", exc)
+                result = {"reply": "我这边出了点问题，再说一遍？"}
+            result = result or {}
+            # 这条提醒办完/取消/删掉就不必再绑着，免得下一句又被拉回那条
+            if result.get("action") in ("complete", "cancel", "delete"):
+                self._reminder_ref = None
+            reply = str(result.get("reply") or "").strip()
+            if result.get("type") == "device_call":
+                call = result.get("device_call") or {}
+                name = str(call.get("name") or "")
+                if name in ("handle_exit_intent", "speaker_enroll"):
+                    if stream is not None:
+                        # 这一轮交给设备/会话层，没有要播的回答
+                        stream.finish("")
+                        await speak_task
+                        speak_task = None
+                    if name == "handle_exit_intent":
+                        # 结束会话：把告别念完再回待机（连着 WebSocket，提醒照样能到）
+                        arguments = call.get("arguments") or {}
+                        goodbye = str(arguments.get("say_goodbye") or "").strip() \
+                            or "好，先这样，有事叫我。"
+                        await self._speak(goodbye)
+                        await self._go_standby()
+                        return
+                    arguments = call.get("arguments") or {}
+                    await self._enroll_speaker(
+                        str(arguments.get("name") or "").strip(), frames
+                    )
+                    return
+                # ④ 剩下的设备能力（拍照等）还没接：如实说，别假装拍了
+                reply = reply or "这个得设备自己来做，我还没接上。"
+
+            if stream is not None:
+                if stream.text:
+                    stream.finish(stream.pending(reply))
+                    await speak_task
+                    speak_task = None
+                else:
+                    # 模型没流（决策轮就直接答、或这一轮没走流式）：退回整段播报，
+                    # 多句一起预合成的老路径照旧，别为了流式丢掉下一句的提前合成。
+                    speak_task.cancel()
+                    try:
+                        await speak_task
+                    except asyncio.CancelledError:
+                        pass
+                    speak_task = None
+                    if reply:
+                        await self._speak(reply)
+            elif reply:
+                await self._speak(reply)
+        finally:
+            if speak_task is not None and not speak_task.done():
+                speak_task.cancel()
 
     async def _enroll_speaker(self, name, frames):
         """登记声纹：用的是**这一轮**的录音，所以用户说完就录好了。"""
@@ -1041,67 +1153,140 @@ class DeviceSession:
         self._barge_frames = []
         if self._barge_in is not None:
             self._barge_in.reset()
+        state = {"started": False, "duration": 0.0, "playing_since": None}
+        tasks = []
         try:
             await self._send({
                 "type": "llm", "emotion": "neutral", "text": text,
                 "session_id": self.session_id,
             })
-            await self._send({
-                "type": "tts", "state": "start", "session_id": self.session_id,
-            })
             sentences = split_sentences(text)
-            tasks = []
-            duration = 0.0
-            playing_since = None
             try:
+                # 整段回答已知：先把每句的合成都排上（最多 AUDIO_PREFETCH 句并行），
+                # 下发顺序不变。流式那一路按「到一句合成一句」走，见 `_speak_stream`。
                 for sentence in sentences:
                     tasks.append(asyncio.ensure_future(self._render(sentence)))
                 for sentence, task in zip(sentences, tasks):
                     if self._interrupt:
                         break
-                    packets = await self._await_audio(task)
-                    if self._interrupt:
-                        break
-                    # 字幕和声音一起出：合成慢的时候（edge-tts 偶发几秒长尾），
-                    # 先弹字幕会让人盯着文字干等（真机反馈「文字先出来，等很久才有声」）。
-                    await self._send({
-                        "type": "tts", "state": "sentence_start", "text": sentence,
-                        "session_id": self.session_id,
-                    })
-                    for packet in packets:
-                        if self._interrupt:
-                            break
-                        if playing_since is None:
-                            playing_since = time.monotonic()
-                        await self.websocket.send_bytes(packet)
-                        duration += FRAME_MS / 1000.0
-                        # 只比播放快一点点：一口气灌进去会把设备的抖动缓冲撑爆
-                        ahead = duration - (time.monotonic() - playing_since)
-                        if ahead > PLAYBACK_LEAD_SECONDS:
-                            await asyncio.sleep(ahead - PLAYBACK_LEAD_SECONDS)
+                    await self._play_one(sentence, task, state)
             finally:
                 for task in tasks:
                     if not task.done():
                         task.cancel()
-            if self._interrupt:
-                # 喊停：stop 已经由 `_stop_playback` 发过了，别再重复、也别等
-                return duration
-            if playing_since is not None:
-                # 已经放掉的时间不算，剩下的等它放完；多留一点余量给设备缓冲
-                remaining = duration + TTS_STOP_MARGIN_SECONDS \
-                    - (time.monotonic() - playing_since)
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
-            await self._send({
-                "type": "tts", "state": "stop", "session_id": self.session_id,
-            })
-            return duration
+            return await self._finish_playback(state)
         finally:
             self._playback -= 1
             if self._playback <= 0:
                 self._barge_frames = []
                 if self._barge_in is not None:
                     self._barge_in.reset()
+
+    async def _speak_stream(self, stream):
+        """流式播报：模型还在生成，这边到一句播一句。
+
+        只用于「这一轮确定没有写入」的最终回答（`stream_from_round`）：没有写入时
+        verify 不会因为日期改整句，长数字则已经在模型侧被闸门拦下（`SafeDelta`）。
+        一句都没收到时什么都不发，也不发 `tts start`——设备不该切到「说话中」干等。
+        """
+        self._interrupt = False
+        self._playback += 1
+        self._barge_frames = []
+        if self._barge_in is not None:
+            self._barge_in.reset()
+        state = {"started": False, "duration": 0.0, "playing_since": None}
+        tasks = []
+        try:
+            async def queued():
+                while True:
+                    sentence = await stream.queue.get()
+                    if sentence is None:
+                        return
+                    yield sentence
+
+            pending = None
+            llm_sent = False
+            async for sentence in queued():
+                if self._interrupt:
+                    break
+                if not llm_sent:
+                    # 固件的 llm 事件只取 emotion；字幕走每句的 sentence_start。
+                    # 等真有句子再发：一句都没有时（工具调用、被闸门拦下）不要
+                    # 先冒一条 llm，调用方会退回整段播报，那会重复。
+                    await self._send({
+                        "type": "llm", "emotion": "neutral", "text": "",
+                        "session_id": self.session_id,
+                    })
+                    llm_sent = True
+                if pending is not None:
+                    # 上一句在放，这一句已经在合成：等它放完再交接
+                    await pending
+                render = asyncio.ensure_future(self._render(sentence))
+                tasks.append(render)
+                pending = asyncio.ensure_future(
+                    self._play_one(sentence, render, state)
+                )
+                tasks.append(pending)
+            if pending is not None and not self._interrupt:
+                await pending
+            return await self._finish_playback(state)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            self._playback -= 1
+            if self._playback <= 0:
+                self._barge_frames = []
+                if self._barge_in is not None:
+                    self._barge_in.reset()
+
+    async def _play_one(self, sentence, render_task, state):
+        """等这一句合成好，发字幕 + 音频；`state` 在整段播报里共享。"""
+        packets = await self._await_audio(render_task)
+        if self._interrupt:
+            return
+        if not state["started"]:
+            state["started"] = True
+            await self._send({
+                "type": "tts", "state": "start", "session_id": self.session_id,
+            })
+        # 字幕和声音一起出：合成慢的时候（edge-tts 偶发几秒长尾），
+        # 先弹字幕会让人盯着文字干等（真机反馈「文字先出来，等很久才有声」）。
+        await self._send({
+            "type": "tts", "state": "sentence_start", "text": sentence,
+            "session_id": self.session_id,
+        })
+        for packet in packets:
+            if self._interrupt:
+                break
+            if state["playing_since"] is None:
+                state["playing_since"] = time.monotonic()
+            await self.websocket.send_bytes(packet)
+            state["duration"] += FRAME_MS / 1000.0
+            # 只比播放快一点点：一口气灌进去会把设备的抖动缓冲撑爆
+            ahead = state["duration"] - (
+                time.monotonic() - state["playing_since"]
+            )
+            if ahead > PLAYBACK_LEAD_SECONDS:
+                await asyncio.sleep(ahead - PLAYBACK_LEAD_SECONDS)
+
+    async def _finish_playback(self, state):
+        """等最后一句放得差不多，再发 `tts stop`；没播过就什么都不发。"""
+        if not state["started"]:
+            return 0.0
+        if self._interrupt:
+            # 喊停：stop 已经由 `_stop_playback` 发过了，别再重复、也别等
+            return state["duration"]
+        if state["playing_since"] is not None:
+            # 已经放掉的时间不算，剩下的等它放完；多留一点余量给设备缓冲
+            remaining = state["duration"] + TTS_STOP_MARGIN_SECONDS \
+                - (time.monotonic() - state["playing_since"])
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+        await self._send({
+            "type": "tts", "state": "stop", "session_id": self.session_id,
+        })
+        return state["duration"]
 
     async def _await_audio(self, task):
         """等这一句的包；超时/失败都退化成「只发字幕」，不拖住整轮。"""

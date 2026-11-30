@@ -425,6 +425,7 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `DEVICE_VAD_SILENCE_MS` | `600` | 说过话之后连续静音多久算说完（realtime 模式靠它收尾） |
 | `DEVICE_SPEAKER_MODEL` | `$DATA_DIR/models/speaker.onnx` | 声纹模型（CAM++，28MB）；同 `fetch_asr_model.py` 一起下。只用来称呼，不作凭据 |
 | `DEVICE_SPEAKER_THRESHOLD` | `0.65` | 声纹余弦相似度阈值；认不出比叫错人好，别为了「都能认出来」调低 |
+| `DEVICE_STREAM_REPLY` | `1` | 流式播报：只对「确定没有写入」的最终回答边生成边合成；设 0 退回整段播报 |
 | `DEVICE_WAKE_WORDS` | `小马,小马小马,你好小马,小牛马` | 唤醒词文本（唤醒后设备先发这个词，别当成用户请求）；和固件配置对应 |
 | `DEVICE_WAKE_ACK` | `在呢，你说。` | 被叫醒时回一句；留空则安静待命 |
 | `MAX_TEXT_CHARS` | `2000` | 单次文本上限 |

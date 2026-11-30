@@ -111,6 +111,50 @@ def _names_ok(text, executed, user_text):
     return True
 
 
+class SafeDelta:
+    """流式播报的安全闸：只放行「长数字都有出处」的文字。
+
+    只在设备侧使用（回复从第二轮开始流式）：没有写入时 `verify_reply` 只会
+    因为 6 位以上长数字换整句，日期/时刻/名字都不判，所以这里也只拦这一种。
+    留几个字的尾巴，避免把号码的前半截先播出去；被拦下后不再放行，等最终的
+    `verify_reply` 统一处理，剩下的部分由会话补播。
+    """
+
+    HOLD = 8
+
+    def __init__(self, on_delta, evidence):
+        self._on_delta = on_delta
+        self._pool = [str(item) for item in (evidence or [])]
+        self._buf = ""
+        self.blocked = False
+
+    def __call__(self, delta):
+        if self.blocked:
+            return
+        self._buf += str(delta or "")
+        if self._unsourced(self._buf):
+            self.blocked = True
+            self._buf = ""
+            return
+        if len(self._buf) > self.HOLD:
+            emit = self._buf[:-self.HOLD]
+            self._buf = self._buf[-self.HOLD:]
+            self._on_delta(emit)
+
+    def flush(self):
+        """模型这一轮生成完了：把压着的尾巴放出去。"""
+        if self.blocked or not self._buf:
+            return
+        emit, self._buf = self._buf, ""
+        self._on_delta(emit)
+
+    def _unsourced(self, text):
+        for number in _LONG_NUM_RE.findall(text):
+            if not any(number in chunk for chunk in self._pool):
+                return True
+        return False
+
+
 def verify_reply(reply, executed, user_text=None, today=None, evidence=None):
     """核对回复里的日期、星期、时刻、名字，以及长数字有没有出处。
 

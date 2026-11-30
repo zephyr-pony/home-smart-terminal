@@ -50,7 +50,7 @@ from agent.guard import (
     correction_note, guard_false_claim, guard_print_args, guard_write_args,
 )
 from agent.home_watch import build_home_watch
-from agent.verify import verify_reply
+from agent.verify import SafeDelta, verify_reply
 from agent import wording
 from agent import shellguard
 from agent import untrusted
@@ -279,7 +279,7 @@ class Assistant:
     def process_text(self, text, client_id=None, on_delta=None, device_camera=False,
                      task_id=None, attachment=None, extra_tools=None, speaker=None,
                      allow_subagent=False, device_execute=None,
-                     device_tool_names=None, item_id=None):
+                     device_tool_names=None, item_id=None, stream_from_round=0):
         """处理用户文本，并记一条「这轮有没有开思考」（D63）。
 
         记录只是一次本地追加，不联网、不调模型；写失败也不影响回答。
@@ -303,6 +303,7 @@ class Assistant:
                 device_execute=device_execute,
                 device_tool_names=device_tool_names,
                 item_id=item_id,
+                stream_from_round=stream_from_round,
             )
         finally:
             state = getattr(self._turn, "state", None)
@@ -343,7 +344,8 @@ class Assistant:
     def _process_text_inner(self, text, client_id=None, on_delta=None, device_camera=False,
                             task_id=None, attachment=None, extra_tools=None, speaker=None,
                             allow_subagent=False, device_execute=None,
-                            device_tool_names=None, item_id=None):
+                            device_tool_names=None, item_id=None,
+                            stream_from_round=0):
         """处理用户文本输入，返回结构化结果 dict。
 
         Args:
@@ -462,7 +464,7 @@ class Assistant:
                 task_id=task_id, attachment=attachment, extra_tools=extra_tools,
                 speaker=speaker, allow_subagent=allow_subagent,
                 device_execute=device_execute, device_tool_names=device_tool_names,
-                item_id=item_id,
+                item_id=item_id, stream_from_round=stream_from_round,
             )
         except ConfirmationRequired as exc:
             self._record_turn(client_id, text, exc.reply)
@@ -1156,7 +1158,7 @@ class Assistant:
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,
                     task_id=None, attachment=None, extra_tools=None, speaker=None,
                     allow_subagent=False, device_execute=None, device_tool_names=None,
-                    item_id=None):
+                    item_id=None, stream_from_round=0):
         """手写 agent loop：LLM 决策 → 执行工具 → 结果回传 → 再决策，最多 N 轮。
 
         client_id 用于取该客户端的最近对话，作为多轮上下文注入 messages。
@@ -1292,14 +1294,32 @@ class Assistant:
             try:
                 # 已经写过东西时不流式：最终回答要过事实校验，逐字推出去的片段
                 # 收不回来，校验失败就只能让用户听到错日期。
-                can_stream = on_delta is not None and not executed_writes
+                # `stream_from_round` 是设备侧的安全线：第一轮可能在同一条消息里
+                # 边说边调写工具，所以设备从第二轮才开始流（B 方案）。
+                can_stream = (
+                    on_delta is not None
+                    and not executed_writes
+                    and _turn >= stream_from_round
+                )
                 # 子任务回来后不再给工具：结论已经在了，它只要组织成一句话（D89）。
                 turn_schemas = [] if spawned_subagent else schemas
+                turn_delta = on_delta
+                delta_guard = None
+                if can_stream and stream_from_round > 0:
+                    # 流出去的片段也要守住长数字：没有写入时 verify 只查这一种，
+                    # 有出处的（天气的温度、工具返回的号码）照常放行。
+                    delta_guard = SafeDelta(
+                        on_delta,
+                        [str(m.get("content") or "") for m in messages],
+                    )
+                    turn_delta = delta_guard
                 if can_stream and hasattr(client, "chat_with_tools_stream"):
                     data = client.chat_with_tools_stream(
-                        messages, turn_schemas, on_delta=on_delta,
+                        messages, turn_schemas, on_delta=turn_delta,
                         max_tokens=turn_tokens, reasoning_effort=effort,
                     )
+                    if delta_guard is not None:
+                        delta_guard.flush()
                 else:
                     data = client.chat_with_tools(
                         messages, turn_schemas, max_tokens=turn_tokens,

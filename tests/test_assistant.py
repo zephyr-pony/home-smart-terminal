@@ -45,6 +45,27 @@ class FailingLLM:
         raise self.error
 
 
+class StreamingLLM:
+    """决策轮调工具，回答轮按片段流式给；记录每轮用的是哪条路。"""
+
+    def __init__(self, tool_reply=None, answer="", deltas=None):
+        self.tool_reply = tool_reply or _stop_reply(answer)
+        self.answer = answer or "好的"
+        self.deltas = list(deltas or [])
+        self.rounds = []
+
+    def chat_with_tools(self, messages, tools, **kwargs):
+        self.rounds.append("tools")
+        return self.tool_reply
+
+    def chat_with_tools_stream(self, messages, tools, on_delta=None, **kwargs):
+        self.rounds.append("stream")
+        for delta in self.deltas:
+            if on_delta is not None:
+                on_delta(delta)
+        return _stop_reply(self.answer)
+
+
 def _future_day(offset=10):
     """测试用的「若干天后」：别写死日期，跑在什么日子都要成立。"""
     return (date.today() + timedelta(days=offset)).isoformat()
@@ -768,6 +789,87 @@ def test_item_reminder_note_when_the_item_is_gone():
 
     joined = "\n".join(str(m.get("content")) for m in llm.calls[0])
     assert "已经不在清单里" in joined
+
+
+def test_device_streaming_starts_after_the_read_tool_round():
+    """B 方案：设备只从第二轮开始流（第一轮可能边说边调写工具）。"""
+    llm = StreamingLLM(
+        tool_reply=_tool_call_reply("task_list", {}),
+        answer="现在没有待办提醒。",
+        deltas=["现在没有", "待办提醒。"],
+    )
+    assistant = make_assistant(llm)
+    seen = []
+
+    result = assistant.process_text(
+        "我有哪些提醒", "device:aa",
+        on_delta=seen.append, stream_from_round=1,
+    )
+
+    assert llm.rounds == ["tools", "stream"]
+    assert "".join(seen) == "现在没有待办提醒。"
+    assert result["reply"] == "现在没有待办提醒。"
+
+
+def test_device_streaming_never_starts_on_the_decision_round():
+    """第一轮哪怕直接给了回答也不流：同一条消息里可能跟着写工具。"""
+    llm = StreamingLLM(answer="今天天气不错。", deltas=["今天天气不错。"])
+    assistant = make_assistant(llm)
+    seen = []
+
+    assistant.process_text(
+        "今天怎么样", "device:aa", on_delta=seen.append, stream_from_round=1,
+    )
+
+    assert llm.rounds == ["tools"]
+    assert seen == []
+
+
+def test_streaming_holds_back_an_unsourced_long_number():
+    """没有出处的六位以上数字不流出去，等最终校验统一处理。"""
+    llm = StreamingLLM(
+        tool_reply=_tool_call_reply("task_list", {}),
+        answer="电费户号是 12345678。",
+        deltas=["电费户号是 ", "12345678。"],
+    )
+    assistant = make_assistant(llm)
+    seen = []
+
+    assistant.process_text(
+        "户号多少", "device:aa", on_delta=seen.append, stream_from_round=1,
+    )
+
+    assert "12345678" not in "".join(seen)
+
+
+def test_streaming_allows_a_number_that_is_in_the_evidence():
+    """用户自己说的号码有出处，照常流（天气温度这类工具给的数也一样）。"""
+    llm = StreamingLLM(
+        tool_reply=_tool_call_reply("task_list", {}),
+        answer="你的户号是 12345678。",
+        deltas=["你的户号是 12345678。"],
+    )
+    assistant = make_assistant(llm)
+    seen = []
+
+    assistant.process_text(
+        "我的户号 12345678 对吧", "device:aa",
+        on_delta=seen.append, stream_from_round=1,
+    )
+
+    assert "12345678" in "".join(seen)
+
+
+def test_web_streaming_still_starts_on_the_first_round():
+    """默认 stream_from_round=0：网页/旧接口的第一轮流式不变。"""
+    llm = StreamingLLM(answer="好的。", deltas=["好的。"])
+    assistant = make_assistant(llm)
+    seen = []
+
+    assistant.process_text("你好", "web:1", on_delta=seen.append)
+
+    assert llm.rounds == ["stream"]
+    assert "".join(seen) == "好的。"
 
 
 def test_passthrough_tool_without_an_executor_still_goes_to_the_caller():

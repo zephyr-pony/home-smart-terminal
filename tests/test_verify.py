@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from agent import wording
 from agent.clarify import Clarifier
 from agent.dates import parse_date_text
-from agent.verify import verify_reply, written_days, written_times
+from agent.verify import SafeDelta, verify_reply, written_days, written_times
 from assistant import Assistant
 from domain.facts import Facts
 from domain.store import AgentStore
@@ -339,3 +339,49 @@ def test_short_numbers_are_not_checked():
     )
 
     assert replaced is False
+
+# ---------- 流式播报的安全闸（B 方案）----------
+
+def test_safe_delta_passes_text_without_long_numbers():
+    seen = []
+    delta = SafeDelta(seen.append, ["工具返回"])
+
+    delta("今天天气不错。")
+    delta.flush()
+
+    assert "".join(seen) == "今天天气不错。"
+
+
+def test_safe_delta_allows_a_sourced_long_number():
+    seen = []
+    delta = SafeDelta(seen.append, ["户号 12345678 记下了"])
+
+    delta("你的户号是 12345678。")
+    delta.flush()
+
+    assert "12345678" in "".join(seen)
+
+
+def test_safe_delta_stops_at_an_unsourced_long_number():
+    seen = []
+    delta = SafeDelta(seen.append, ["别的内容"])
+
+    delta("你的户号是 ")
+    delta("12345678。")
+    delta("还有别的吗？")
+    delta.flush()
+
+    spoken = "".join(seen)
+    assert "12345678" not in spoken
+    assert "还有别的吗" not in spoken
+    assert delta.blocked is True
+
+
+def test_safe_delta_holds_back_the_tail_until_flush():
+    seen = []
+    delta = SafeDelta(seen.append, [])
+
+    delta("好的")
+    assert seen == []          # 尾巴先压着，避免把号码前半截播出去
+    delta.flush()
+    assert "".join(seen) == "好的"
