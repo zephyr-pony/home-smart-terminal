@@ -571,7 +571,8 @@ pytest tests -q
 - 分阶段：①协议/状态机（已落地）②识别（已落地：`adapters/opus_codec.py` 解 Opus，
   `adapters/device_asr.py` 跑 sherpa-onnx SenseVoice int8，模型放数据卷
   `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③出声（已落地：
-  `adapters/device_audio.py`，edge-tts → **ffmpeg** 转 Ogg/Opus 24k/60ms）
+  `adapters/device_audio.py`，edge-tts → **ffmpeg** 转 Ogg/Opus 24k/60ms，
+  **边合成边转**、首包不等整句）
   ④设备能力（已落地出会话/唤醒词/声纹/MCP 透传）。
   VAD/ASR/声纹都放 `adapters/`，别塞进 `assistant` 的编排里。
 - **`listen detect` 是唤醒词，不是「说完了」**（2026-11-29 真机踩到）：固件

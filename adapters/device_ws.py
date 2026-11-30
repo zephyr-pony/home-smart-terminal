@@ -303,6 +303,57 @@ class ReplyStream:
         return text
 
 
+class _AudioStream:
+    """一句话的音频：合成在后台跑，包一出来就进队列，`next_packet` 边到边取。
+
+    为什么不用「等整句合成完再返回列表」：edge-tts 整句合成 + ffmpeg 转码要 1 秒
+    以上，等完才开始发，首包就晚了一秒多。这里首包一到就能下发，队列只缓存已经
+    转好的几包（几十 KB），不吃内存。
+    """
+
+    def __init__(self, source, slots=None, log=None):
+        self._queue = asyncio.Queue()
+        self._log = log
+        self._task = asyncio.ensure_future(self._fill(source, slots))
+
+    async def _fill(self, source, slots):
+        try:
+            async for packet in _iter_source(source, slots):
+                if packet:
+                    self._queue.put_nowait(packet)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # 只放字幕，别把整轮对话搞崩：后面的包不来，这一句就提前结束
+            if self._log is not None:
+                self._log.warning("出声失败（这句只发字幕）：%s", exc)
+        finally:
+            self._queue.put_nowait(None)
+
+    async def next_packet(self, timeout=None):
+        """下一个包；流结束返回 None。超时抛 asyncio.TimeoutError。"""
+        if timeout is None:
+            return await self._queue.get()
+        return await asyncio.wait_for(self._queue.get(), timeout)
+
+    def cancel(self):
+        if not self._task.done():
+            self._task.cancel()
+
+
+async def _iter_source(source, slots):
+    """在并发额度内迭代一句话的 Opus 包（没额度就直接跑）。"""
+    if source is None:
+        return
+    if slots is None:
+        async for packet in source:
+            yield packet
+        return
+    async with slots:
+        async for packet in source:
+            yield packet
+
+
 class DeviceSession:
     """一条设备连接：握手、收上行音频、按事件下发 stt / llm / tts。
 
@@ -1139,9 +1190,10 @@ class DeviceSession:
     async def _speak(self, text):
         """按句下发播报：字幕逐句，音频跟着每句走。
 
-        下一句的合成**提前开跑**（阶段③的体验优化）：edge-tts 一句 2–3 秒，
-        四句话串行合成就是 10 秒，设备在句与句之间会明显空等。这里按句并行
-        预合成（最多 `AUDIO_PREFETCH` 句同时在合成），但**下发顺序不变**——
+        **每句的首包一到就播**（2026-11-30 改成流式）：edge-tts 出第一块 mp3，
+        ffmpeg 转出一包 Opus 就发，不再等整句合成完（那句要 1 秒以上）。
+
+        下一句的合成同时开跑（最多 `AUDIO_PREFETCH` 句），但**下发顺序不变**——
         设备听到的仍然是原句序。
 
         **`tts stop` 要等音频快放完才发**：设备收到它就切「聆听中」，还压在缓冲里
@@ -1154,7 +1206,7 @@ class DeviceSession:
         if self._barge_in is not None:
             self._barge_in.reset()
         state = {"started": False, "duration": 0.0, "playing_since": None}
-        tasks = []
+        streams = []
         try:
             await self._send({
                 "type": "llm", "emotion": "neutral", "text": text,
@@ -1162,18 +1214,16 @@ class DeviceSession:
             })
             sentences = split_sentences(text)
             try:
-                # 整段回答已知：先把每句的合成都排上（最多 AUDIO_PREFETCH 句并行），
-                # 下发顺序不变。流式那一路按「到一句合成一句」走，见 `_speak_stream`。
-                for sentence in sentences:
-                    tasks.append(asyncio.ensure_future(self._render(sentence)))
-                for sentence, task in zip(sentences, tasks):
+                # 整段回答已知：每句的合成都直接开跑（并发由 _audio_slots 收口），
+                # 下发顺序不变。流式那一路按「到一句播一句」走，见 `_speak_stream`。
+                streams = [self._render(sentence) for sentence in sentences]
+                for sentence, stream in zip(sentences, streams):
                     if self._interrupt:
                         break
-                    await self._play_one(sentence, task, state)
+                    await self._play_one(sentence, stream, state)
             finally:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
+                for stream in streams:
+                    stream.cancel()
             return await self._finish_playback(state)
         finally:
             self._playback -= 1
@@ -1206,6 +1256,7 @@ class DeviceSession:
 
             pending = None
             llm_sent = False
+            streams = []
             async for sentence in queued():
                 if self._interrupt:
                     break
@@ -1218,19 +1269,22 @@ class DeviceSession:
                         "session_id": self.session_id,
                     })
                     llm_sent = True
+                # 先开合成、再等上一句放完：模型还在生成时这句话的音频已经在转，
+                # 轮到它时常常第一包已经在队列里。
+                audio = self._render(sentence)
+                streams.append(audio)
                 if pending is not None:
-                    # 上一句在放，这一句已经在合成：等它放完再交接
                     await pending
-                render = asyncio.ensure_future(self._render(sentence))
-                tasks.append(render)
                 pending = asyncio.ensure_future(
-                    self._play_one(sentence, render, state)
+                    self._play_one(sentence, audio, state)
                 )
                 tasks.append(pending)
             if pending is not None and not self._interrupt:
                 await pending
             return await self._finish_playback(state)
         finally:
+            for audio in streams:
+                audio.cancel()
             for task in tasks:
                 if not task.done():
                     task.cancel()
@@ -1240,9 +1294,9 @@ class DeviceSession:
                 if self._barge_in is not None:
                     self._barge_in.reset()
 
-    async def _play_one(self, sentence, render_task, state):
-        """等这一句合成好，发字幕 + 音频；`state` 在整段播报里共享。"""
-        packets = await self._await_audio(render_task)
+    async def _play_one(self, sentence, stream, state):
+        """等这一句的首包，发字幕 + 音频；之后来一包发一包。`state` 整段共享。"""
+        packet = await self._await_first(stream)
         if self._interrupt:
             return
         if not state["started"]:
@@ -1256,7 +1310,7 @@ class DeviceSession:
             "type": "tts", "state": "sentence_start", "text": sentence,
             "session_id": self.session_id,
         })
-        for packet in packets:
+        while packet is not None:
             if self._interrupt:
                 break
             if state["playing_since"] is None:
@@ -1269,6 +1323,12 @@ class DeviceSession:
             )
             if ahead > PLAYBACK_LEAD_SECONDS:
                 await asyncio.sleep(ahead - PLAYBACK_LEAD_SECONDS)
+            try:
+                packet = await stream.next_packet(AUDIO_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                self.log.warning(
+                    "合成中途卡住（%ds），这句剩下的不再等", AUDIO_TIMEOUT_SECONDS)
+                break
 
     async def _finish_playback(self, state):
         """等最后一句放得差不多，再发 `tts stop`；没播过就什么都不发。"""
@@ -1288,43 +1348,26 @@ class DeviceSession:
         })
         return state["duration"]
 
-    async def _await_audio(self, task):
-        """等这一句的包；超时/失败都退化成「只发字幕」，不拖住整轮。"""
+    async def _await_first(self, stream):
+        """等这一句的首包；超时/合成失败都退化成「只发字幕」，不拖住整轮。"""
         try:
-            return await asyncio.wait_for(task, AUDIO_TIMEOUT_SECONDS)
+            return await stream.next_packet(AUDIO_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
-            task.cancel()
+            stream.cancel()
             self.log.warning("合成超时（%ds），这句只发字幕", AUDIO_TIMEOUT_SECONDS)
-            return []
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            self.log.warning("出声失败（只发字幕）：%s", exc)
-            return []
+            return None
 
-    async def _render(self, sentence):
-        """合成一句话的 Opus 包（只合成，不下发）→ 让下一句能提前开工。
+    def _render(self, sentence):
+        """开跑一句话的合成，返回边到边取的句柄（**不等**合成完）。
 
-        合不出来返回空列表：只放字幕，别把整轮对话搞崩；预合成彼此独立，
-        一句失败不该连累其它句。
+        并发上限是 `AUDIO_PREFETCH`：只让「下一句」提前开跑。2026-11-29 实测 4 路
+        并发时偶发单句 12 秒的长尾，反而拖慢整轮；深预合成对体感也没有帮助——
+        设备还在念上一句。
         """
-        if self._speak_audio is None:
-            return []
         if self._audio_slots is None:
             self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
-        async with self._audio_slots:
-            packets = []
-            try:
-                async for packet in self._speak_audio(sentence):
-                    if packet:
-                        packets.append(packet)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.log.warning("出声失败（只发字幕）：%s", exc)
-                return []
-            self.log.debug("预合成 %d 个 Opus 包（%s）", len(packets), sentence[:20])
-            return packets
+        source = None if self._speak_audio is None else self._speak_audio(sentence)
+        return _AudioStream(source, self._audio_slots, self.log)
 
     # ---------- 底层 ----------
 

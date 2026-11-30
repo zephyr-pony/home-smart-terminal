@@ -147,7 +147,7 @@ Windows 本地就是 `--port COM3`。脚本只读不写，不会打扰正在跑�
 |---|---|---|
 | ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件 | **已落地**（`adapters/device_ws.py`、`server.py`） |
 | ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 + silero VAD 收尾 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`、`adapters/device_vad.py`） |
-| ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发 | **已落地**（`adapters/device_audio.py`） |
+| ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发，**边合成边转** | **已落地**（`adapters/device_audio.py`） |
 | ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、声纹认人、MCP 透传（拍照/音量） | **已落地**（2026-11-30） |
 
 阶段④ 的四件：
@@ -238,7 +238,14 @@ JSON-RPC 变成畸形 JSON。照片不落盘、不进记忆，日志不打内容
   `ffmpeg -c:a libopus -b:a 24k -ar 24000 -ac 1 -frame_duration 60 -f ogg` 一条命令就够。
 - **解码仍用 ctypes**（`opus_codec.OpusDecoder`）：那条路走的是 `c_void_p` +
   `POINTER(c_int16)`，签名都对，实测稳。
-- 整句先合成完再转码：一句话几十 KB，延迟大头是 edge-tts 本身。
+- **边合成边转码**（2026-11-30）：原来是「整句 mp3 收完再一起转」，首包要等整句
+  合成（一句话 1 秒以上）。现在 edge-tts 的块直接写进 ffmpeg 的 stdin，ffmpeg 出一页
+  Ogg 就拆一包发一包，`adapters/opus_codec.py` 的 `OggPacketReader` 负责增量拆页。
+  **`-page_duration` 必须调小**：ffmpeg 默认攒满 1 秒音频才写一页，那一秒就是白等的
+  首包延迟，现在设 120ms（两帧），页头开销约 6%。
+  实测（本机，edge-tts 首字节平均 1.43s）管道只多加 **0.09s**（最大 0.17s）就出第一个
+  Opus 包；改造前这段时间等于「剩余整句的合成时间」（0.6–1.2s）。
+  剩下的等待全在 edge-tts 自己身上，要再快只能换流式 TTS（CosyVoice/火山）。
 
 实测（Xeon E-2224，容器里，2026-11-29）：
 

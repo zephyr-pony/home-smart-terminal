@@ -49,12 +49,23 @@ class TTS:
         """
         if not text or not text.strip():
             return b""
-        communicate = edge_tts.Communicate(text, self.voice)
         chunks = []
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                chunks.append(chunk["data"])
+        async for data in self.iter_bytes(text):
+            chunks.append(data)
         return b"".join(chunks)
+
+    async def iter_bytes(self, text):
+        """边合成边给 mp3 字节块（设备链路用）。
+
+        edge-tts 的 `stream()` 本身就是按块返回的；先 `synthesize_bytes` 攒成整段、
+        再交给 ffmpeg，等于白等一次整句合成。这里直接把块交出去，首包能早半秒。
+        """
+        if not text or not text.strip():
+            return
+        communicate = edge_tts.Communicate(text, self.voice)
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio" and chunk["data"]:
+                yield chunk["data"]
 
     def synthesize_to_file(self, text, output_path):
         """同步合成语音到文件（供后台线程/脚本使用）。

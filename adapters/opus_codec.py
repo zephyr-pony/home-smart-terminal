@@ -118,35 +118,64 @@ def decode_frames(frames):
         decoder.close()
 
 
+class OggPacketReader:
+    """增量拆 Ogg 页：喂一段字节，吐出已经完整的 Opus 包。
+
+    为什么不直接用 `iter_ogg_packets(整段)`：设备出声是边合成边下发的，数据一段
+    一段到（ffmpeg 转出来几百字节就可能是一页）；等整句收完再拆，流式就白做了。
+
+    收不完整的页留在缓冲里等下一次 `feed`；流结束时剩下的半个包直接丢（和整段
+    解析时一样），不让半页音频把这一句的末尾拖住。
+    """
+
+    def __init__(self):
+        self._buffer = bytearray()
+        self._partial = bytearray()
+
+    def feed(self, data):
+        """喂一段字节，返回这次凑齐的包（可能为空列表）。"""
+        if data:
+            self._buffer.extend(data)
+        packets = []
+        while True:
+            start = self._buffer.find(b"OggS")
+            if start < 0:
+                # 没有页头：丢掉无用字节，但留末尾 3 个字符，防止 "OggS" 被切开
+                if len(self._buffer) > 3:
+                    del self._buffer[:-3]
+                break
+            if start:
+                del self._buffer[:start]
+            if len(self._buffer) < 27:
+                break
+            segments = self._buffer[26]
+            header_len = 27 + segments
+            if len(self._buffer) < header_len:
+                break
+            table = self._buffer[27:header_len]
+            body_len = sum(table)
+            if len(self._buffer) < header_len + body_len:
+                break
+            body = self._buffer[header_len:header_len + body_len]
+            del self._buffer[:header_len + body_len]
+            pos = 0
+            for size in table:
+                self._partial.extend(body[pos:pos + size])
+                pos += size
+                if size < 255:
+                    if self._partial:
+                        packets.append(bytes(self._partial))
+                    self._partial.clear()
+        return packets
+
+
 def iter_ogg_packets(data):
     """从 Ogg 流里拆出每个 Opus 包（按 lacing 规则）。
 
     ffmpeg 的 `-f ogg` 输出里前两个包是 OpusHead / OpusTags，这里一并返回，
     由调用方过滤——分辨「哪些是要发给设备的音频」不该藏在这个函数里。
     """
-    packets = []
-    current = bytearray()
-    pos = 0
-    total = len(data or b"")
-    while True:
-        start = data.find(b"OggS", pos)
-        if start < 0 or start + 27 > total:
-            break
-        segments = data[start + 26]
-        table_end = start + 27 + segments
-        if table_end > total:
-            break
-        table = data[start + 27:table_end]
-        body_pos = table_end
-        for size in table:
-            current.extend(data[body_pos:body_pos + size])
-            body_pos += size
-            if size < 255:
-                if current:
-                    packets.append(bytes(current))
-                current = bytearray()
-        pos = body_pos
-    return packets
+    return OggPacketReader().feed(data or b"")
 
 
 def audio_packets(data):

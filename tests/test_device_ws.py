@@ -935,6 +935,34 @@ async def _speak_and_close(session, text):
         session._idle_task.cancel()
 
 
+def test_first_packet_starts_playback_without_waiting_for_the_whole_sentence():
+    """首包一到就播：不再等整句合成完（改之前要等 1 秒以上才出第一个字）。"""
+    websocket = _FakeWebSocket()
+    finished = {}
+
+    async def audio(sentence):
+        yield b"\x01"
+        await asyncio.sleep(0.5)
+        yield b"\x02"
+        finished["at"] = time.monotonic()
+
+    session = device_ws_module.DeviceSession(
+        websocket,
+        lambda text, speaker=None, tools=None, execute=None, task_id=None,
+        item_id=None, on_delta=None: {"reply": ""},
+        speak_audio=audio,
+    )
+    session.session_id = "s"
+
+    asyncio.run(_speak_and_close(session, "你好。"))
+
+    started = [i for i, event in enumerate(websocket.sent)
+               if event.get("state") == "start"]
+    assert started and websocket.sent[started[0]]["type"] == "tts"
+    assert websocket.audio == [b"\x01", b"\x02"]
+    assert websocket.sent_at[started[0]] < finished["at"] - 0.3
+
+
 def test_shouting_stop_during_playback_cuts_the_reply_off():
     """播报中喊「停」：立刻停，后面的句子不再下发。"""
     websocket = _FakeWebSocket()
