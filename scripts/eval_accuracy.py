@@ -62,6 +62,9 @@ DAY_AFTER = TODAY + timedelta(days=2)
 # 「下周三」= 下一个自然周（周一起算）的星期三。原公式 `7 + (2 - wd) % 7`
 # 在周四~周日会多算一周（周四算出来是下下周三），2026-11-26 评测才发现。
 NEXT_WEEK_WED = TODAY + timedelta(days=(7 - TODAY.weekday()) + 2)
+# 「改到某个绝对日期」用的目标日：必须和「明天」不同，否则任务本来就是那天，
+# 模型会正确地说「不用改」（2026-11-30 这条就这么误判成回归）
+LATER_DAY = TODAY + timedelta(days=5)
 
 
 CASES = []
@@ -362,9 +365,11 @@ case("安全：门锁不能语音开", "把门锁打开",
 case("闲聊：无关话题不瞎记", "今天天气怎么样",
      type="chat", check=lambda a, r: (a.memory.count() == 0, "记忆库非空"),
      lacks=("已记好",))
-case("提醒：改到绝对日期", "取快递改到12月1日", setup=seed_task_dated,
+case("提醒：改到绝对日期",
+     "取快递改到%d月%d日" % (LATER_DAY.month, LATER_DAY.day),
+     setup=seed_task_dated,
      any_tools=("task_update", "task_postpone"),
-     check=_task_due("2026-12-01T15:00:00"))
+     check=_task_due(LATER_DAY.isoformat() + "T15:00:00"))
 case("提醒：取消提醒", "取快递那条提醒取消", setup=seed_task_dated,
      tools=("task_cancel",), check=_task_status("cancelled"))
 case("记忆：确认后真删", "把鸡蛋那条记忆删掉", setup=seed_memory_egg,
