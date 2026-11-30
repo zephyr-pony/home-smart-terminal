@@ -251,6 +251,29 @@ def test_postpone_without_phrase_defaults_to_one():
     assert args["days"] == 1
 
 
+def test_postpone_blocked_when_user_did_not_ask():
+    """「再见」不是改期（2026-11-30 真机：上一句问「要顺延到明天吗」，
+    用户答「再见」，电费被真的改到了第二天）。没有日期也没有改期说法就不执行。"""
+    args, blocked = guard_write_args(
+        "task_postpone", {"task_id": 24, "days": 1}, "小再见。", TODAY
+    )
+    assert blocked
+    assert "改期" in blocked or "改到" in blocked
+
+    # 同理，「晚安」也不能当成「晚点再说」
+    _, blocked = guard_write_args(
+        "task_postpone", {"task_id": 24}, "晚安", TODAY
+    )
+    assert blocked
+
+
+def test_postpone_keeps_working_without_date():
+    """「先别办」这类没有具体日期的改期，仍按原来的 +1 天兜底。"""
+    for text in ("这个先放着吧", "电费缓缓再说", "往后放放"):
+        _, blocked = guard_write_args("task_postpone", {"task_id": 1}, text, TODAY)
+        assert blocked is None, text
+
+
 def test_postpone_ignores_model_days_when_phrase_present():
     """模型自己算的天数不如原话可靠，有原话时以原话为准。"""
     args, _ = guard_write_args(

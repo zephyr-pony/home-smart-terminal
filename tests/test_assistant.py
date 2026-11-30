@@ -1218,6 +1218,19 @@ def test_soft_reminder_note_skips_timely_tasks():
     assert assistant._soft_reminder_note() == ""
 
 
+def test_soft_reminder_note_includes_reminded_timely_task():
+    """准点提醒响过一遍、还挂着没办的，也要进上下文——
+    不然问「今天有什么提醒」时模型只看得到软提醒那一条（2026-11-30 真机）。"""
+    assistant = make_assistant()
+    assistant.tasks.add("取快递", (date.today() - timedelta(days=5)).isoformat())
+    assistant.tasks.claim_due_reminders(days=3, cooldown_hours=0)
+
+    note = assistant._soft_reminder_note()
+
+    assert "取快递" in note
+    assert "已提醒过" in note
+
+
 def test_soft_reminder_note_includes_expiring_items():
     assistant = make_assistant()
     assistant.items.add("牛奶", date.today().isoformat())

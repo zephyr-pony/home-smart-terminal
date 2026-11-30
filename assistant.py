@@ -890,6 +890,7 @@ class Assistant:
         机会说还有晚间兜底（SOFT_REMINDER_LAST_CALL），不会静默消失。
         """
         entries = []
+        soft_ids = set()
         get_soft = getattr(self.tasks, "get_soft_due", None)
         if callable(get_soft):
             try:
@@ -898,6 +899,7 @@ class Assistant:
                 print("⚠️ 软提醒任务读取失败：%s" % exc)
                 tasks = []
             for task in tasks:
+                soft_ids.add(task.get("id"))
                 left = task.get("days_left")
                 left = 0 if left is None else int(left)
                 entries.append({
@@ -908,7 +910,41 @@ class Assistant:
                         task.get("due_at") or "",
                         left,
                         "逾期",
-                    ),
+                    ) + "（软提醒）",
+                })
+
+        # 准点提醒响过一遍、还没办掉的也要给出来（2026-11-30 真机：问「今天有什么
+        # 提醒」时只报了软提醒那一条，逾期的取快递不在上下文里，模型只能说「就一件」）。
+        # 只收已经提醒过的，避免把「明天八点吃药」这种没到点的事每轮塞进上下文。
+        get_today = getattr(self.tasks, "get_due", None)
+        if callable(get_today):
+            try:
+                today_tasks = get_today(days=0)
+            except Exception as exc:
+                print("⚠️ 今天已提醒任务读取失败：%s" % exc)
+                today_tasks = []
+            shown = 0
+            for task in today_tasks:
+                if shown >= self.SOFT_NOTE_LIMIT:
+                    break
+                if task.get("id") in soft_ids:
+                    continue
+                if task.get("recur"):
+                    continue
+                if task.get("status") != "reminded" and not task.get("reminded_at"):
+                    continue
+                shown += 1
+                left = task.get("days_left")
+                left = 0 if left is None else int(left)
+                entries.append({
+                    "sort": (left, 1),
+                    "line": self._soft_line(
+                        "任务 #%s" % task.get("id"),
+                        task.get("title") or "提醒",
+                        task.get("due_at") or "",
+                        left,
+                        "逾期",
+                    ) + "（已提醒过，还没办）",
                 })
 
         get_items = getattr(self.items, "get_due", None)
@@ -938,9 +974,11 @@ class Assistant:
             return ""
         entries.sort(key=lambda entry: entry["sort"])
         lines = [
-            "【今天挂着的软提醒】下面是今天到期或已经过期的几件事。"
-            "聊到相关话题时顺口提一句，问一句要不要办掉或者往后放；"
+            "【今天的事】下面是今天到期或已经过期的几件事。",
+            "带（软提醒）的，聊到相关话题时顺口提一句，问一句要不要办掉或者往后放；"
             "没聊到就别硬提，也不要一次全报一遍。",
+            "带（已提醒过，还没办）的是准点提醒，已经响过一遍：用户没问就别重复提，"
+            "但他问「今天有什么提醒」「还有哪些事」时要算上，别只报软提醒那几条。",
             "用户对这些事说办了 / 明天再说 / 不用了，就用上面的编号直接调 "
             "task_complete / task_postpone / task_cancel（物品用 item_delete 删掉）。",
         ]

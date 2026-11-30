@@ -55,6 +55,20 @@ def is_grounded(value, user_text):
     return bool(_tokens(value) & _tokens(user_text))
 
 
+# 「改期」的说法：句子里解析不出日期时，至少要有这些词，才认为用户真在说改期。
+# 不收单个「再」「晚」——「再见」「晚安」会被误判（2026-11-30 真机就是这么把
+# 交电费改到第二天的：上一句问「要我帮你顺延到明天吗」，用户答「再见」）。
+_POSTPONE_RE = re.compile(
+    r"改到|改期|改天|改一下|挪到|挪一下|延后|延到|延期|推迟|推后|拖到|拖后"
+    r"|顺延|往后|缓一缓|缓缓|晚点|晚些|以后再|放着|先不办"
+)
+
+
+def has_postpone_hint(user_text):
+    """原话里有没有「往后改」的意思（具体日期由 parse_date_text 另算）。"""
+    return bool(_POSTPONE_RE.search(str(user_text or "")))
+
+
 # 摘要比对前去掉标点：模型常补个句号或逗号，那不算「加了内容」
 _PUNCT_RE = re.compile(r"[\s，。！？、,.!?：:；;“”\"'（）()【】\[\]·…—～~]+")
 
@@ -186,6 +200,15 @@ def guard_write_args(name, args, user_text, today=None):
                 due = "%sT%s" % (due, parsed["time"])
             cleaned["due_at"] = due
             cleaned.pop("days", None)
+        elif not has_postpone_hint(text):
+            # 原话里既没有日期、也没有「改期」的意思，就不是在说这件事。
+            # 2026-11-30 真机踩到：上一句问了「要我帮你顺延到明天吗」，
+            # 用户答的是「再见」，模型照着问句把交电费改到了第二天，
+            # 而原来的兜底（days 缺省 = 1）把这句放行了。
+            return cleaned, (
+                "已忽略：用户这句话里没有要改期的意思，不要动这条任务。"
+                "如果是在问要不要改，先问清改到哪天再调。"
+            )
         elif cleaned.get("due_at"):
             cleaned.pop("due_at", None)
         elif cleaned.get("days") is None:
