@@ -722,7 +722,10 @@ class DeviceSession:
                 self._endpointer.reset()
             # `_speak` 返回时音频已经放完了（它自己等到快放完才发 tts stop）
             await self._speak(text)
-            await self._go_standby()
+            # 念完**不立刻回待机**：留一个话口，「办完了」「扔了」就接在后面。
+            # 2026-11-30 真机：刚播完就发 idle，用户还没来得及回，麦克风已经关了，
+            # 只能再喊一次「小马」。15 秒没人说话由 `_touch` 的待机计时收尾，
+            # 耗电和以前一样（设备本来就按 15 秒静音回待机）。
         finally:
             self._speaking = False
             self._frames = []

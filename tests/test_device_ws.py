@@ -1062,8 +1062,10 @@ def test_interrupt_words_are_recognised_but_not_their_negation():
     assert not device_ws_module._is_interrupt("。")
 
 
-def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
-    """服务端主动播报：没有 stt、不进模型，念完下发 session idle 但不断连接。"""
+def test_reminder_is_spoken_and_keeps_listening_for_a_reply():
+    """服务端主动播报：没有 stt、不进模型；念完**不马上回待机**，
+    留一个话口让「办完了 / 扔了」接得上（真机 2026-11-30：刚播完就 idle，
+    用户还没来得及回，麦克风已经关了）。"""
     websocket = _FakeWebSocket()
     session = device_ws_module.DeviceSession(
         websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""}, client_id="device:aa:bb",
@@ -1077,9 +1079,9 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
     types = [payload.get("type") for payload in websocket.sent]
     assert types[0] == "llm"
     assert "tts" in types
-    assert websocket.sent[-1] == {
-        "type": "session", "state": "idle", "session_id": "s-reminder",
-    }
+    # 不再主动发 idle：聆听态留着，15 秒静音后由待机计时收尾
+    assert not [payload for payload in websocket.sent
+                if payload["type"] == "session"]
     assert not [payload for payload in websocket.sent if payload["type"] == "stt"]
 
 
