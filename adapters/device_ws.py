@@ -115,6 +115,11 @@ def normalize_tool_name(name):
     return cleaned[:64]
 
 
+# 不交给模型的设备工具：改 Wi-Fi 会切断这条连接（配置信息还可能在语音里听错），
+# 改「长按说话」会改掉用户的操作习惯——这两件得用户自己动手，不靠一句话。
+HIDDEN_DEVICE_TOOLS = ("self.system.reconfigure_wifi", "self.set_press_to_talk")
+
+
 def device_tools_to_openai(tools):
     """设备 `tools/list` → (OpenAI schema 列表, 归一化名 → 设备原名)。
 
@@ -126,6 +131,8 @@ def device_tools_to_openai(tools):
         if not isinstance(tool, dict):
             continue
         raw = str(tool.get("name") or "").strip()
+        if raw in HIDDEN_DEVICE_TOOLS:
+            continue
         name = normalize_tool_name(raw)
         if not name or name in raw_names:
             continue

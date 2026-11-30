@@ -209,6 +209,9 @@ JSON-RPC 变成畸形 JSON。照片不落盘、不进记忆，日志不打内容
 - **清单/执行都在会话层**（`adapters/device_ws.py`），`assistant` 只多两个参数：
   `device_execute`（同步执行函数）和 `device_tool_names`（哪些工具归设备执行）。
   执行发生在 worker 线程里，用 `run_coroutine_threadsafe` 回到事件循环发 ws 请求。
+- **两个工具不给模型**（`HIDDEN_DEVICE_TOOLS`）：`self.system.reconfigure_wifi`
+  （一句话听错就把设备切进配网、这条连接直接没了）和 `self.set_press_to_talk`
+  （改掉用户的操作习惯）。这两件得用户自己动手。
 - 清单是异步拿的：没拿到之前只是没有设备工具，**对话不受影响**；设备不回就当没这个能力。
 - 端点 `/xiaozhi/vision/` 由 `DEVICE_TOKEN` 把关：这条能直接让视觉模型跑起来，
   和 `/v1`、`/xiaozhi/ota/` 一个原则，不能默认对外。

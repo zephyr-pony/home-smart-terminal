@@ -618,6 +618,8 @@ pytest tests -q
   （不念设备原文）。`assistant` 只有两个新参数：`device_execute` 和
   `device_tool_names`；执行在 worker 线程里，用 `run_coroutine_threadsafe` 回事件循环。
   设备工具的结果也算「工具吐回来的原文」，回复里的长数字照样过出处校验。
+  **改 Wi-Fi 和改长按说话这两个工具不给模型**（`HIDDEN_DEVICE_TOOLS`）：听错一句
+  就会把设备切进配网或改掉用户的操作习惯，得用户自己动手。
 - **拍照是设备自己传图**：JPEG `POST /xiaozhi/vision/`（Bearer `DEVICE_TOKEN`），
   我们转 data URL 交给 `describe_image`，**响应体是回答的 JSON 字符串**——设备原样
   嵌进 MCP 应答，回纯文本会让 JSON-RPC 变形。照片不落盘、不进记忆、日志不打内容（D48）。

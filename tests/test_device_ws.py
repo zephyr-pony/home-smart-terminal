@@ -239,6 +239,20 @@ def test_device_tool_without_a_schema_still_gets_a_valid_one():
     assert parameters["type"] == "object"
 
 
+def test_dangerous_device_tools_are_not_offered_to_the_model():
+    """改 Wi-Fi / 改长按说话不交给模型：一句话听错就会把设备和用户习惯改掉。"""
+    schemas, raw_names = device_ws_module.device_tools_to_openai([
+        {"name": "self.system.reconfigure_wifi"},
+        {"name": "self.set_press_to_talk"},
+        {"name": "self.camera.take_photo"},
+    ])
+
+    assert [item["function"]["name"] for item in schemas] == [
+        "self_camera_take_photo",
+    ]
+    assert "self_system_reconfigure_wifi" not in raw_names
+
+
 def test_device_tool_result_text_keeps_the_vision_answer():
     """拍照回来的是视觉模型写的一句人话，原样交给模型；别包 JSON 让它念出来。"""
     assert device_ws_module.tool_result_text("桌上有两个杯子。") == "桌上有两个杯子。"
