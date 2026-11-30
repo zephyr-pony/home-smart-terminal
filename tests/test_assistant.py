@@ -45,6 +45,17 @@ class FailingLLM:
         raise self.error
 
 
+def _future_day(offset=10):
+    """测试用的「若干天后」：别写死日期，跑在什么日子都要成立。"""
+    return (date.today() + timedelta(days=offset)).isoformat()
+
+
+def _future_spoken(offset=10):
+    day = date.today() + timedelta(days=offset)
+    weekdays = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    return "%d月%d日（%s）" % (day.month, day.day, weekdays[day.weekday()])
+
+
 def make_assistant(llm=None):
     items = Items(":memory:")
     clarifier = Clarifier(store=AgentStore(":memory:"), items=items)
@@ -229,17 +240,18 @@ def test_agent_loop_returns_record_summary():
 def test_agent_loop_write_uses_second_round():
     """写操作之后仍交给模型组织回话：宁慢一点，不让模板代替理解。"""
     llm = ScriptedLLM([
-        _tool_call_reply("item_add", {"name": "牛奶", "expiry_date": "2026-12-02"}),
-        _stop_reply("记好了，牛奶 12 月 2 日过期"),
+        _tool_call_reply("item_add",
+                         {"name": "牛奶", "expiry_date": _future_day()}),
+        _stop_reply("记好了，牛奶快过期了"),
     ])
     assistant = make_assistant(llm)
 
-    result = assistant.process_text("12月2日牛奶过期")
+    result = assistant.process_text("%s牛奶过期" % _future_spoken())
 
     assert len(llm.calls) == 2
     # 回复里没提到日期，回显会先补一句正确的
-    assert result["reply"].endswith("记好了，牛奶 12 月 2 日过期")
-    assert "12月2日（周三）" in result["reply"]
+    assert result["reply"].endswith("记好了，牛奶快过期了")
+    assert _future_spoken() in result["reply"]
     assert assistant.items.count() == 1
 
 
@@ -270,7 +282,7 @@ def test_agent_loop_mixed_write_and_query_uses_second_round():
                             "function": {
                                 "name": "item_add",
                                 "arguments": json.dumps(
-                                    {"name": "牛奶", "expiry_date": "2026-12-02"},
+                                    {"name": "牛奶", "expiry_date": _future_day()},
                                     ensure_ascii=False,
                                 ),
                             },
@@ -288,12 +300,12 @@ def test_agent_loop_mixed_write_and_query_uses_second_round():
     ])
     assistant = make_assistant(llm)
 
-    result = assistant.process_text("12月2日牛奶过期，顺便看看清单")
+    result = assistant.process_text("%s牛奶过期，顺便看看清单" % _future_spoken())
 
     assert len(llm.calls) == 2
     # 回复里没提到日期，回显会先补一句正确的
     assert result["reply"].endswith("记好了，清单里现在有牛奶")
-    assert "12月2日（周三）" in result["reply"]
+    assert _future_spoken() in result["reply"]
 
 
 def test_agent_loop_failed_write_still_asks_the_model():

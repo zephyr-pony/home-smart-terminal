@@ -7,7 +7,14 @@ def _day(offset):
     return (date.today() + timedelta(days=offset)).isoformat()
 
 
-# ---------- 日期口语化 ----------
+# 日期不能写死：测试跑在什么日子都该成立（2026-11-30 就因为写死 12-02 红过）
+_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def _spoken(offset):
+    day = date.today() + timedelta(days=offset)
+    return "%d月%d日（%s）" % (day.month, day.day, _WEEKDAYS[day.weekday()])
+
 
 def test_speak_date_uses_relative_words_for_near_days():
     assert wording.speak_date(_day(0)) == "今天"
@@ -16,21 +23,22 @@ def test_speak_date_uses_relative_words_for_near_days():
 
 
 def test_speak_date_gives_month_day_and_weekday():
-    spoken = wording.speak_date("2026-12-02")
-    assert spoken.startswith("12月2日")
-    assert "周三" in spoken
+    spoken = wording.speak_date(_day(10))
+    assert spoken == _spoken(10)
+    assert "（周" in spoken
 
 
 def test_speak_datetime_appends_clock():
     """语音里要念「明天下午3点」，不能是「2026-11-24T15:00」。"""
     assert wording.speak_datetime(_day(1) + "T15:00:00") == "明天下午3点"
-    assert wording.speak_datetime("2026-12-02T09:30:00") == "12月2日（周三）早上9点30分"
+    assert wording.speak_datetime(_day(10) + "T09:30:00") \
+        == _spoken(10) + "早上9点30分"
 
 
 def test_speak_datetime_without_time_is_just_a_date():
     assert wording.speak_datetime(_day(1)) == "明天"
     # 日期型任务在库里带 T00:00:00：念「那天」，不是「凌晨0点」
-    assert wording.speak_datetime("2026-12-02T00:00:00") == "12月2日（周三）"
+    assert wording.speak_datetime(_day(10) + "T00:00:00") == _spoken(10)
 
 
 def test_speak_date_returns_input_when_unparsable():
@@ -63,14 +71,15 @@ def test_summary_fact_store():
 
 def test_confirmation_quotes_what_user_said():
     """引用原话：人记得自己说了什么，比记得参数格式可靠。"""
+    expiry = _day(10)
     out = wording.confirmation_question(
-        "item_add", {"name": "牛奶", "expiry_date": "2026-12-02"}, "牛奶下周三过期",
+        "item_add", {"name": "牛奶", "expiry_date": expiry}, "牛奶下周三过期",
     )
     assert "你说的「牛奶下周三过期」" in out
-    assert "牛奶，12月2日（周三）到期" in out
+    assert "牛奶，%s到期" % _spoken(10) in out
     assert "确认" in out and "取消" in out
     # 不能把 ISO 日期念给用户
-    assert "2026-12-02" not in out
+    assert expiry not in out
 
 
 def test_confirmation_without_user_text_still_works():
