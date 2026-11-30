@@ -750,12 +750,15 @@ class DeviceSession:
                 for sentence, task in zip(sentences, tasks):
                     if self._interrupt:
                         break
-                    # 字幕先出（和上游一致），音频随后就到；预合成保证几乎不用等
+                    packets = await self._await_audio(task)
+                    if self._interrupt:
+                        break
+                    # 字幕和声音一起出：合成慢的时候（edge-tts 偶发几秒长尾），
+                    # 先弹字幕会让人盯着文字干等（真机反馈「文字先出来，等很久才有声」）。
                     await self._send({
                         "type": "tts", "state": "sentence_start", "text": sentence,
                         "session_id": self.session_id,
                     })
-                    packets = await self._await_audio(task)
                     for packet in packets:
                         if self._interrupt:
                             break
@@ -822,6 +825,7 @@ class DeviceSession:
         if self._audio_slots is None:
             self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
         async with self._audio_slots:
+            started = time.monotonic()
             packets = []
             try:
                 async for packet in self._speak_audio(sentence):
@@ -833,6 +837,11 @@ class DeviceSession:
                 self.log.warning("出声失败（只发字幕）：%s", exc)
                 return []
             self.log.debug("预合成 %d 个 Opus 包（%s）", len(packets), sentence[:20])
+            # 临时观测：合成到底慢在哪一句（edge-tts 偶发长尾）
+            print("🎵 合成 %.1fs / %d 包 / %.1f 秒音频  %s" % (
+                time.monotonic() - started, len(packets),
+                len(packets) * FRAME_MS / 1000.0, sentence[:16],
+            ), flush=True)
             return packets
 
     # ---------- 底层 ----------

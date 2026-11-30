@@ -604,9 +604,9 @@ def test_shouting_stop_during_playback_cuts_the_reply_off():
 
     async def scenario():
         speaking = asyncio.ensure_future(session._speak("第一句。第二句。"))
-        await asyncio.sleep(0.12)
+        await asyncio.sleep(0.4)                # 等第一句的包合成完、开始下发
         session._on_audio_frame(b"\x00" * 40)   # 播报中这一帧被 VAD 判成说话
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.3)
         await speaking
         if session._barge_task is not None:
             await session._barge_task
