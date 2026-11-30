@@ -108,6 +108,20 @@ VAD）。所以自建这边也必须有一个，否则用户说完只能干等 3
 没有 ASR 就不做打断（宁可不打断，也别误停）。播报期间的上行音频照旧攒着——唤醒应答
 之后用户常常接着说下一句，那一句还是要听的；一轮结束时 `_after_turn` 会清掉。
 
+### 远程看真机（设备插在服务器上）
+
+设备插在服务器的 USB 口上时是 `/dev/ttyACM0`（`/dev/serial/by-id/` 里能按 MAC 认出来），
+用 `scripts/device_serial.py` 就能从任何地方看它的串口：
+
+```bash
+python3 scripts/device_serial.py --port /dev/ttyACM0 --seconds 30 \
+    --grep 'Application:,StateMachine,Wake'
+```
+
+服务器上要让 `xiaoma` 能读串口：`sudo usermod -aG dialout xiaoma`（重新登录生效），
+或者临时 `echo '<口令>' | sudo -S python3 scripts/device_serial.py ...`。
+Windows 本地就是 `--port COM3`。脚本只读不写，不会打扰正在跑的连接。
+
 ### 提醒怎么到设备
 
 设备连在这条 WS 上时，提醒**不再绕小智桥**：`server.device_sessions` 登记在线会话，

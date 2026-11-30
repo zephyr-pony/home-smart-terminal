@@ -175,7 +175,6 @@ class DeviceSession:
         self._barge_frames = []
         self._barge_frames_limit = BARGE_IN_FRAMES
         self._barge_task = None
-        self._barge_seen = 0
         self._barge_cooldown_until = 0.0
         self._realtime = False
         self._fallback_ms = 0
@@ -400,7 +399,6 @@ class DeviceSession:
         """
         if self._barge_in is None or self._transcribe is None:
             return
-        self._barge_seen += 1
         self._barge_frames.append(chunk)
         if len(self._barge_frames) > self._barge_frames_limit:
             self._barge_frames.pop(0)
@@ -790,12 +788,6 @@ class DeviceSession:
         finally:
             self._playback -= 1
             if self._playback <= 0:
-                if self._barge_in is not None and self._barge_seen:
-                    # 调试用：播报期间到底有没有上行、VAD 听没听到人说话
-                    print("🎚 播报期间上行 %d 帧，VAD 语音 %dms"
-                          % (self._barge_seen, self._barge_in.speech_ms),
-                          flush=True)
-                self._barge_seen = 0
                 self._barge_frames = []
                 if self._barge_in is not None:
                     self._barge_in.reset()
@@ -825,7 +817,6 @@ class DeviceSession:
         if self._audio_slots is None:
             self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
         async with self._audio_slots:
-            started = time.monotonic()
             packets = []
             try:
                 async for packet in self._speak_audio(sentence):
@@ -837,11 +828,6 @@ class DeviceSession:
                 self.log.warning("出声失败（只发字幕）：%s", exc)
                 return []
             self.log.debug("预合成 %d 个 Opus 包（%s）", len(packets), sentence[:20])
-            # 临时观测：合成到底慢在哪一句（edge-tts 偶发长尾）
-            print("🎵 合成 %.1fs / %d 包 / %.1f 秒音频  %s" % (
-                time.monotonic() - started, len(packets),
-                len(packets) * FRAME_MS / 1000.0, sentence[:16],
-            ), flush=True)
             return packets
 
     # ---------- 底层 ----------

@@ -174,6 +174,9 @@ pytest tests -q
   把 `backups/*.zip.enc` 传到 `onedrive:xiaoma-backup/`（用户级 timer + linger，
   只上传加密包、只增不删），细节见 `docs/backup.md`。
 - 设备联调探针在 `scripts/xiaozhi_probe.py`（合成一句话 → 走小智协议 → 打印识别与回答），搭建步骤见 `docs/xiaozhi-setup.md`。
+- 真机串口在 `scripts/device_serial.py`（只读，`--port /dev/ttyACM0` 或 `COM3`，`--grep`
+  按关键字过滤）。设备插在服务器上时是 `/dev/ttyACM0`，`xiaoma` 要先进 `dialout` 组，
+  否则用 `echo <口令> | sudo -S`。在外面也能这样看家里的设备状态。
 - 摄像头整条链用 `scripts/fake_camera_device.py --image 图.jpg`：假设备报工具、收调用、把图 POST 到
   `vision_explain`，验证 `tool_calls` 名字、设备驱动和播报。它先试 LAN 地址再退 `127.0.0.1`，
   **不能替代**「另一台设备能不能连小智端口（当前 8400/8403）」的验证。
