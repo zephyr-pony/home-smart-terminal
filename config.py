@@ -100,6 +100,8 @@ ITEMS_DB_PATH = _db_path("items.db", "ITEMS_DB_PATH")
 
 # ---- Agent 状态（实体 / 待澄清动作）----
 AGENT_DB_PATH = _db_path("agent.db", "AGENT_DB_PATH")
+# 声纹库（谁的声音像谁）：名字 + embedding，不存原始录音
+SPEAKERS_DB_PATH = _db_path("speakers.db", "SPEAKERS_DB_PATH")
 PENDING_ACTION_TTL_SECONDS = _get_int("PENDING_ACTION_TTL_SECONDS", 30 * 60)
 PROPOSAL_DEDUPE_SECONDS = _get_int("PROPOSAL_DEDUPE_SECONDS", 5 * 60)
 # 弱模型模式：写操作是否先复述参数等确认
@@ -158,6 +160,13 @@ DEVICE_VAD_MODEL = _get(
 )
 # 说过话之后连续静音多久算说完；太短会切碎长句，太长用户要干等
 DEVICE_VAD_SILENCE_MS = _get_int("DEVICE_VAD_SILENCE_MS", 600)
+# 声纹（阶段④）：谁在说话。CAM++ 模型 28MB，和 ASR/VAD 同一个运行时。
+# 只用来称呼和挑画像，**不作凭据**（D88）：认错也只能叫错名字。
+DEVICE_SPEAKER_MODEL = _get(
+    "DEVICE_SPEAKER_MODEL", os.path.join(DATA_DIR, "models", "speaker.onnx")
+)
+# 余弦相似度阈值：认不出比叫错人好，别为了「都能认出来」调低
+DEVICE_SPEAKER_THRESHOLD = _get_float("DEVICE_SPEAKER_THRESHOLD", 0.65)
 # 唤醒词文本（阶段④）：设备唤醒后把命中的那个词当第一条话发上来，
 # 不能当成用户请求丢给模型。逗号分隔，和固件 sdkconfig 里那几组对应。
 DEVICE_WAKE_WORDS = _get("DEVICE_WAKE_WORDS", "小马,小马小马,你好小马,小牛马")

@@ -1,8 +1,9 @@
-"""下设备语音要用的模型：SenseVoice int8（228MB）+ silero VAD（2MB）。
+"""下设备语音要用的模型：SenseVoice int8（228MB）+ silero VAD（2MB）+ 声纹（28MB）。
 
 为什么不烤进镜像：只在设备语音用得上，放数据卷才能换/升级模型而不重建镜像；
 `data/` 也不进 git。缺 ASR 模型时 `/xiaozhi/v1/` 仍然握手，但只回空 stt；
-缺 VAD 模型时 realtime 模式（AEC 开）只能按 8 秒硬切。
+缺 VAD 模型时 realtime 模式（AEC 开）只能按 8 秒硬切；缺声纹模型就只是不认人
+（它不作凭据，缺了不影响对话）。
 
 用法（服务器上，容器里跑最省事，因为容器已经装好依赖）：
 
@@ -30,8 +31,14 @@ VAD_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
     "silero_vad.onnx"
 )
+# 声纹（说话人 embedding）：CAM++ 中文 16k，28MB
+SPEAKER_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+    "speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+)
 WANTED = ("model.int8.onnx", "tokens.txt")
 VAD_FILE = "silero_vad.onnx"
+SPEAKER_FILE = "speaker.onnx"
 
 
 def _download(url, target, proxy=None):
@@ -92,10 +99,13 @@ def main(argv=None):
     parser.add_argument("--vad-dest", default=os.environ.get(
         "DEVICE_VAD_MODEL", ""),
         help="VAD 模型文件路径；默认放在 ASR 目录的上一级")
+    parser.add_argument("--speaker-dest", default=os.environ.get(
+        "DEVICE_SPEAKER_MODEL", ""),
+        help="声纹模型文件路径；默认放在 ASR 目录的上一级")
     parser.add_argument("--proxy", default=os.environ.get("https_proxy")
                         or os.environ.get("HTTPS_PROXY") or "")
     parser.add_argument("--force", action="store_true", help="已经有了也重下")
-    parser.add_argument("--skip-asr", action="store_true", help="只下 VAD")
+    parser.add_argument("--skip-asr", action="store_true", help="只下 VAD 和声纹")
     args = parser.parse_args(argv)
 
     dest = os.path.abspath(args.dest)
@@ -103,11 +113,15 @@ def main(argv=None):
     vad_path = os.path.abspath(
         args.vad_dest or os.path.join(os.path.dirname(dest), VAD_FILE)
     )
+    speaker_path = os.path.abspath(
+        args.speaker_dest or os.path.join(os.path.dirname(dest), SPEAKER_FILE)
+    )
 
     failures = 0
     if not args.skip_asr:
         failures += _fetch_asr(dest, args)
     failures += _fetch_vad(vad_path, args)
+    failures += _fetch_speaker(speaker_path, args)
     return 1 if failures else 0
 
 
@@ -161,6 +175,28 @@ def _fetch_vad(path, args):
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     print("✅ VAD 完成：%s（%.1f MB）"
+          % (path, os.path.getsize(path) / 1048576.0))
+    return 0
+
+
+def _fetch_speaker(path, args):
+    """声纹模型 28MB 一个文件；缺了就只能不认人（不影响对话）。"""
+    if os.path.exists(path) and not args.force:
+        print("✅ 声纹模型已存在：%s（%.1f MB）"
+              % (path, os.path.getsize(path) / 1048576.0))
+        return 0
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    workdir = tempfile.mkdtemp(prefix="speaker_model_")
+    temp_path = os.path.join(workdir, SPEAKER_FILE)
+    try:
+        _download(SPEAKER_URL, temp_path, proxy=args.proxy or None)
+        shutil.move(temp_path, path)
+    except Exception as exc:
+        print("❌ 声纹模型下载失败：%s" % exc, file=sys.stderr)
+        return 1
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    print("✅ 声纹完成：%s（%.1f MB）"
           % (path, os.path.getsize(path) / 1048576.0))
     return 0
 

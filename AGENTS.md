@@ -562,7 +562,8 @@ pytest tests -q
   `adapters/device_asr.py` 跑 sherpa-onnx SenseVoice int8，模型放数据卷
   `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③出声（已落地：
   `adapters/device_audio.py`，edge-tts → **ffmpeg** 转 Ogg/Opus 24k/60ms）
-  ④MCP 透传（拍照/退出）与声纹。VAD/ASR 都放 `adapters/`，别塞进 `assistant` 的编排里。
+  ④设备能力（已落地出会话/唤醒词/声纹；拍照 MCP 透传未做）。
+  VAD/ASR/声纹都放 `adapters/`，别塞进 `assistant` 的编排里。
 - **`listen detect` 是唤醒词，不是「说完了」**（2026-11-29 真机踩到）：固件
   `SendWakeWordDetected` 发 `{"type":"listen","state":"detect","text":"小马"}`，后面
   紧跟一条 `start`。把 detect 当成一轮会被 start 立刻取消，表现是「唤醒后设备进了
@@ -602,6 +603,14 @@ pytest tests -q
 - **结束会话不关连接**：`handle_exit_intent` → 念完 `say_goodbye` → 下发
   `{"type":"session","state":"idle"}`。关掉连接要等 5 秒重连，那段时间提醒会掉到
   网页/推送；待机保连本来就是 D78 换来的，别退回去。
+- **声纹只认人，不作凭据**（D88/D96）：CAM++ 模型 `DEVICE_SPEAKER_MODEL`（28MB，
+  同一份 `fetch_asr_model.py` 下），库在 `domain/speakers.py`（`space_paths["speakers"]`），
+  **只存名字 + embedding，不存原始录音**。阈值 `DEVICE_SPEAKER_THRESHOLD`（0.65）
+  之外还要「比第二名高 0.05」——**认不出比叫错人好**。认出后只经
+  `process_text(..., speaker=...)` 注入一句称呼/画像提示（不进会话历史），
+  **不参与鉴权、不当事实依据**。登记两条路：设备上说「记住我的声音，我叫爸爸」走
+  `speaker_enroll`（用这一轮录音），或 `scripts/enroll_speaker.py --name --wav`
+  预先录。少于 1 秒的音频不登记（算不出稳定声纹）。
 - **别把 FunASR 装进设备链路**：同一个模型 PyTorch 版常驻 3.2GB，ONNX 版 413MB
   （2026-11-29 实测）。设备识别走 sherpa-onnx，`STT_ENABLED` 那条（FunASR，网页按住
   说话）是另一条链路，别混。

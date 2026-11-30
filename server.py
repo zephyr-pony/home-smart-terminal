@@ -45,6 +45,8 @@ from config import (
     DEVICE_TOKEN,
     DEVICE_VAD_MODEL,
     DEVICE_VAD_SILENCE_MS,
+    DEVICE_SPEAKER_MODEL,
+    DEVICE_SPEAKER_THRESHOLD,
     DEVICE_WAKE_ACK,
     DEVICE_WAKE_WORDS,
     DEVICE_WS_URL,
@@ -79,6 +81,7 @@ from config import (
     SERVER_PORT,
     SOFT_REMINDER_LAST_HOUR,
     SOFT_REMINDER_LAST_MINUTE,
+    SPEAKERS_DB_PATH,
     STT_ENABLED,
     VAPID_PRIVATE_KEY,
     VAPID_PUBLIC_KEY,
@@ -100,6 +103,8 @@ from adapters import opus_codec
 from adapters import device_audio
 from adapters import device_vad
 from adapters.device_asr import SenseVoiceASR
+from adapters.device_speaker import SpeakerEmbedder
+from domain.speakers import Speakers
 from adapters.device_ws import DeviceSession, ota_payload
 from domain.push import PushStore
 from domain.prints import PrintStore, STATUSES as PRINT_STATUSES
@@ -1164,6 +1169,10 @@ async def lifespan(app: FastAPI):
                 voice += " + silero VAD 收尾"
             else:
                 voice += "（缺 silero VAD，realtime 模式只能按 8 秒切）"
+            if speaker_embedder.available():
+                voice += " + 声纹（已登记 %d 人）" % speakers.count()
+            else:
+                voice += "（缺声纹模型，不认人）"
             print("🗣 设备语音入口：已启用（%s）" % voice, flush=True)
         else:
             print("🗣 设备语音入口：已启用但听不到——缺 ASR 模型或 libopus，"
@@ -1281,6 +1290,9 @@ mcp_endpoint = MCPEndpoint(_mcp_ask)
 
 # 设备语音识别：懒加载，第一次真有人说话才吃那 400MB（D96 阶段②）
 device_asr = SenseVoiceASR(DEVICE_ASR_MODEL_DIR, DEVICE_ASR_THREADS)
+# 声纹（④）：28MB 模型，第一次真要认人时才载入；库只存名字 + embedding
+speaker_embedder = SpeakerEmbedder(DEVICE_SPEAKER_MODEL)
+speakers = Speakers(SPEAKERS_DB_PATH, DEVICE_SPEAKER_THRESHOLD)
 
 
 def _new_endpointer():
@@ -1322,6 +1334,30 @@ _DEVICE_EXIT_TOOL = {
                 },
             },
             "required": ["say_goodbye"],
+        },
+    },
+}
+
+# 声纹登记（④）：用户说「记住我的声音，我叫爸爸」时由模型调用，会话层用**这一轮的
+# 录音**提 embedding 落库。只登记声纹，不碰别的数据；认错也只能叫错名字（D88）。
+_DEVICE_SPEAKER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "speaker_enroll",
+        "description": (
+            "用户明确要求记住自己的声音时调用，比如「记住我的声音，我叫爸爸」"
+            "「以后听出我是谁」。name 填用户说出的称呼。只是聊天里提到声音、"
+            "或让自己录一段给别人听时不要调用。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "用户的称呼，比如「爸爸」「妈妈」",
+                },
+            },
+            "required": ["name"],
         },
     },
 }
@@ -1800,10 +1836,36 @@ async def device_voice_ws(websocket: WebSocket):
     device_id = str(websocket.headers.get("device-id", "") or "")[:64]
     client_id = "device:%s" % (device_id or "unknown")
 
-    def ask(text):
+    def ask(text, speaker=None):
         return assistant.process_text(
-            text, client_id, extra_tools=[_DEVICE_EXIT_TOOL],
+            text, client_id, extra_tools=[_DEVICE_EXIT_TOOL, _DEVICE_SPEAKER_TOOL],
+            speaker=speaker,
         )
+
+    def identify(frames):
+        """这一轮是谁在说。没登记过任何人、或算不出来就返回 None。"""
+        if not speaker_embedder.available() or speakers.count() == 0:
+            return None
+        embedding = speaker_embedder.embed_opus(frames)
+        if not embedding:
+            return None
+        match, score = speakers.identify(embedding)
+        if match is None:
+            print("🗣 声纹：没认出来（最高 %.2f）" % score, flush=True)
+            return None
+        print("🗣 声纹：%s（%.2f）" % (match["name"], score), flush=True)
+        return {"speaker_id": match["name"], "name": match["name"]}
+
+    def enroll(name, frames):
+        """用这一轮的录音登记一个人。名字由模型从用户原话里取。"""
+        embedding = speaker_embedder.embed_opus(frames)
+        if not embedding:
+            raise RuntimeError("这段太短，没听够一秒")
+        result = speakers.enroll(name, embedding)
+        print("🗣 声纹：记住 %s（%d 维%s）" % (
+            result["name"], result["dim"], "，覆盖旧样本" if result["replaced"] else "",
+        ), flush=True)
+        return result
 
     transcribe = None
     if device_asr.available() and opus_codec.available():
@@ -1830,6 +1892,7 @@ async def device_voice_ws(websocket: WebSocket):
         transcribe=transcribe, speak_audio=speak_audio,
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
         endpointer=endpointer, barge_in=barge_in,
+        identify=identify, enroll=enroll,
     )
     # 提醒要能找到这条连接（`_notify`）：设备连着我们，就不该再绕小智桥
     device_sessions.add(session)

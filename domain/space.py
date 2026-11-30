@@ -25,6 +25,7 @@ from config import (
     PRINT_FILES_DIR,
     PRINTS_DB_PATH,
     PUSH_DB_PATH,
+    SPEAKERS_DB_PATH,
     TASKS_DB_PATH,
 )
 
@@ -78,6 +79,7 @@ def space_paths(space_id=DEFAULT_SPACE_ID, data_dir=None):
             "prints": PRINTS_DB_PATH,
             "push": PUSH_DB_PATH,
             "dialogue": DIALOGUE_DB_PATH,
+            "speakers": SPEAKERS_DB_PATH,
             "print_files": PRINT_FILES_DIR,
         }
     return {
@@ -91,6 +93,7 @@ def space_paths(space_id=DEFAULT_SPACE_ID, data_dir=None):
         "prints": os.path.join(base, "prints.db"),
         "push": os.path.join(base, "push.db"),
         "dialogue": os.path.join(base, "dialogue.db"),
+        "speakers": os.path.join(base, "speakers.db"),
         "print_files": os.path.join(base, "print"),
     }
 

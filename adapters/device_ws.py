@@ -156,7 +156,7 @@ class DeviceSession:
     def __init__(self, websocket, ask, client_id="device:unknown",
                  stub_text="", transcribe=None, speak_audio=None,
                  wake_words=(), wake_ack="", endpointer=None, barge_in=None,
-                 log=None):
+                 identify=None, enroll=None, log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -172,6 +172,10 @@ class DeviceSession:
         self._endpointer = endpointer
         # 播报中判「喊停」的第二个 VAD（和上面那个分开，免得状态互相污染）
         self._barge_in = barge_in
+        # 声纹（④）：identify(frames) → {"speaker_id", "name"} / None；
+        # enroll(name, frames) → 登记结果。都可能是 None（没模型/没接）。
+        self._identify = identify
+        self._enroll = enroll
         self._barge_frames = []
         self._barge_frames_limit = BARGE_IN_FRAMES
         self._barge_task = None
@@ -674,8 +678,18 @@ class DeviceSession:
                 await self._speak(self.wake_ack)
             return
 
+        speaker = None
+        if self._identify is not None and frames:
+            try:
+                speaker = await asyncio.to_thread(self._identify, frames)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.log.warning("声纹识别失败（这一轮不认人）：%s", exc)
+                speaker = None
+
         try:
-            result = await asyncio.to_thread(self._ask, text)
+            result = await asyncio.to_thread(self._ask, text, speaker)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -693,10 +707,34 @@ class DeviceSession:
                 await self._speak(goodbye)
                 await self._go_standby()
                 return
+            if str(call.get("name") or "") == "speaker_enroll":
+                arguments = call.get("arguments") or {}
+                await self._enroll_speaker(
+                    str(arguments.get("name") or "").strip(), frames
+                )
+                return
             # ④ 剩下的设备能力（拍照等）还没接：如实说，别假装拍了
             reply = reply or "这个得设备自己来做，我还没接上。"
         if reply:
             await self._speak(reply)
+
+    async def _enroll_speaker(self, name, frames):
+        """登记声纹：用的是**这一轮**的录音，所以用户说完就录好了。"""
+        if not name:
+            await self._speak("我还没听清怎么称呼你，再说一遍「记住我的声音，我叫……」？")
+            return
+        if self._enroll is None:
+            await self._speak("这台机器还没装声纹，现在记不住声音。")
+            return
+        try:
+            await asyncio.to_thread(self._enroll, name, frames)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.log.warning("声纹登记失败：%s", exc)
+            await self._speak("这次没录成，再说一遍「记住我的声音，我叫%s」？" % name)
+            return
+        await self._speak("记住了，%s。以后听出是你，我就这么叫你。" % name)
 
     def _is_wake_word(self, text):
         if not self.wake_words:

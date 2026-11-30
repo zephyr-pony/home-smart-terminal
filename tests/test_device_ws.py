@@ -74,6 +74,25 @@ def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
     return fake
 
 
+class _FakeEmbedder:
+    """假的声纹提取：固定返回一个向量，省掉 28MB 模型。"""
+
+    def __init__(self, vector):
+        self.vector = list(vector)
+
+    def available(self):
+        return True
+
+    def files_present(self):
+        return True
+
+    def embed_opus(self, frames):
+        return list(self.vector)
+
+    def embed_pcm(self, pcm, sample_rate=16000):
+        return list(self.vector)
+
+
 class _FakeWebSocket:
     """只收下行：send_text / send_bytes 记下来就行。"""
 
@@ -565,7 +584,7 @@ def test_tts_stop_waits_until_the_audio_is_almost_done():
             yield b"\x09"
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text: {"reply": ""}, speak_audio=audio,
+        websocket, lambda text, speaker=None: {"reply": ""}, speak_audio=audio,
     )
     session.session_id = "s"
 
@@ -596,7 +615,7 @@ def test_shouting_stop_during_playback_cuts_the_reply_off():
             await asyncio.sleep(0.01)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text: {"reply": ""},
+        websocket, lambda text, speaker=None: {"reply": ""},
         transcribe=lambda frames: "停", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -631,7 +650,7 @@ def test_playback_audio_that_is_not_an_interrupt_keeps_playing():
             await asyncio.sleep(0.005)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text: {"reply": ""},
+        websocket, lambda text, speaker=None: {"reply": ""},
         transcribe=lambda frames: "。", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -666,7 +685,7 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
     """服务端主动播报：没有 stt、不进模型，念完下发 session idle 但不断连接。"""
     websocket = _FakeWebSocket()
     session = device_ws_module.DeviceSession(
-        websocket, lambda text: {"reply": ""}, client_id="device:aa:bb",
+        websocket, lambda text, speaker=None: {"reply": ""}, client_id="device:aa:bb",
     )
     session.session_id = "s-reminder"
 
@@ -709,6 +728,94 @@ def test_question_right_after_the_wake_word_is_still_answered(monkeypatch):
         _events_until_tts_stop(ws)
 
     assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
+
+
+def test_recognised_voice_is_passed_with_the_turn(monkeypatch):
+    """声纹认出是谁，就随这一轮交给 agent（只用来称呼，不作凭据）。"""
+
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def process_text(self, text, client_id=None, **kwargs):
+            self.calls.append((text, kwargs.get("speaker")))
+            return {"type": "chat", "reply": "好。"}
+
+    recorder = Recorder()
+    _configure(monkeypatch, stub="今天天气怎么样", assistant=recorder)
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:", threshold=0.5)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([1.0, 0.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        _events_until_tts_stop(ws)
+
+    assert recorder.calls[0][1] == {"speaker_id": "峰哥", "name": "峰哥"}
+
+
+def test_unknown_voice_is_passed_as_nobody(monkeypatch):
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def process_text(self, text, client_id=None, **kwargs):
+            self.calls.append((text, kwargs.get("speaker")))
+            return {"type": "chat", "reply": "好。"}
+
+    recorder = Recorder()
+    _configure(monkeypatch, stub="今天天气怎么样", assistant=recorder)
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:", threshold=0.9)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.0, 1.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        _events_until_tts_stop(ws)
+
+    assert recorder.calls[0][1] is None
+
+
+def test_speaker_enroll_tool_saves_this_turns_voice(monkeypatch):
+    """「记住我的声音，我叫爸爸」：模型调工具，会话层用这一轮的录音登记。"""
+
+    class EnrollAssistant:
+        def process_text(self, text, client_id=None, **kwargs):
+            return {
+                "type": "device_call", "reply": "",
+                "device_call": {
+                    "name": "speaker_enroll", "arguments": {"name": "爸爸"},
+                },
+            }
+
+    _configure(monkeypatch, stub="记住我的声音，我叫爸爸", assistant=EnrollAssistant())
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:")
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.3, 0.7]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+        _events_until_tts_stop(ws)
+
+    assert store.count() == 1
+    assert store.all()[0]["name"] == "爸爸"
 
 
 def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):
@@ -773,7 +880,9 @@ def test_exit_intent_speaks_goodbye_then_goes_idle(monkeypatch):
     assert idle["state"] == "idle"
     # 结束会话的工具有交给模型（不然它根本不知道能「结束」）
     tools = fake.kwargs.get("extra_tools") or []
-    assert [tool["function"]["name"] for tool in tools] == ["handle_exit_intent"]
+    assert [tool["function"]["name"] for tool in tools] == [
+        "handle_exit_intent", "speaker_enroll",
+    ]
 
 
 def test_audio_frames_are_sent_between_tts_events(monkeypatch):

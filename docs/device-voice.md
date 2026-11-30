@@ -139,9 +139,9 @@ Windows 本地就是 `--port COM3`。脚本只读不写，不会打扰正在跑�
 | ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件 | **已落地**（`adapters/device_ws.py`、`server.py`） |
 | ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 + silero VAD 收尾 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`、`adapters/device_vad.py`） |
 | ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发 | **已落地**（`adapters/device_audio.py`） |
-| ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`） | **部分落地**（2026-11-29）；MCP 透传（拍照）、声纹未做 |
+| ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、声纹认人 | **部分落地**（2026-11-30）；MCP 透传（拍照）未做 |
 
-阶段④ 已做的两件（都不需要 MCP）：
+阶段④ 已做的三件（都不需要 MCP）：
 
 - **唤醒词文本**：设备醒来后先把命中的词发上来（`小马` / `小马小马` / …）。这是
   「我在听」的信号，不能当命令丢给模型，否则它要回答「谁是小马」。现在比对
@@ -150,6 +150,38 @@ Windows 本地就是 `--port COM3`。脚本只读不写，不会打扰正在跑�
   `server.py` 的 `_DEVICE_EXIT_TOOL`）。模型调用时念完 `say_goodbye` 再下发
   `{"type":"session","state":"idle"}` —— **不关连接**：待机保连是我们自己的补丁
   换来的，关掉反而要等 5 秒重连，这段时间提醒会落到网页/推送。
+- **声纹认人**（见下一节）。
+
+### 声纹（谁在说话）
+
+用 sherpa-onnx 的 CAM++ 中文模型（`$DATA_DIR/models/speaker.onnx`，28MB，和 ASR/VAD
+同一个运行时）。增删改查在 `domain/speakers.py`：**只存名字 + 192 维 embedding，不存
+原始录音**（录音是可冒充的素材，embedding 反推不出原声）。
+
+判据是余弦相似度：最高分 ≥ `DEVICE_SPEAKER_THRESHOLD`（默认 0.65）**且**比第二名高出
+0.05 才认。**认不出比叫错人好**——认错一次比不认伤得多。认出后只做两件事：称呼，
+以及参考 `用户/<名字>` 的画像（`Assistant.process_text(..., speaker=...)` 注入一条
+system 提示，不进会话历史）。**声纹不作凭据、不参与鉴权**（D88）：认错顶多叫错名字，
+不能因为它放行任何写操作；也不许拿它当户号/地址这类事实的依据。
+
+登记有两条路：
+
+- **设备上当场说**：「记住我的声音，我叫爸爸」→ 模型调 `speaker_enroll`（schema 在
+  `server.py` 的 `_DEVICE_SPEAKER_TOOL`）→ 会话层用**这一轮**的录音提 embedding 落库。
+  这一句本身不进对话内容判断。
+- **预先录**（改阈值/换模型时也用它）：
+
+```bash
+# 16k 单声道 wav（m4a 先转：ffmpeg -i x.m4a -ac 1 -ar 16000 -sample_fmt s16 x.wav）
+docker exec xiaoma python3 /app/scripts/enroll_speaker.py --name 爸爸 --wav /data/work/dad.wav
+docker exec xiaoma python3 /app/scripts/enroll_speaker.py --list
+```
+
+脚本会顺手做一次自比对（自己跟自己的余弦），对不上说明模型或录音有问题，别等真机
+才发现。少于 1 秒的音频算不出稳定声纹，会直接拒绝。
+
+实测（2026-11-30，同一个人 13.6 秒录音切两半）：前半/后半余弦 **0.861**，整段 vs 前半
+**0.974**。远场收音会偏低，真机上叫错/认不出先看阈值，一次挪 0.03，别大改。
 
 还没做：**MCP 透传（拍照）**。设备在 hello 里报 `features.mcp`，上游靠 MCP
 `tools/list` 拿到 `self.camera.take_photo`，调用后拿回图片再走视觉模型。自建之后
