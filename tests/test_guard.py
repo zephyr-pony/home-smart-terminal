@@ -274,6 +274,18 @@ def test_postpone_keeps_working_without_date():
         assert blocked is None, text
 
 
+def test_postpone_accepts_day_counts():
+    """「晚一天」「拖两天」是没有具体日期的改期说法，不能被误拦
+    （2026-11-30 评测回归：「取快递晚一天」被护栏挡了）。"""
+    for text in ("取快递晚一天", "这个拖两天", "推三天再说", "缓一天"):
+        _, blocked = guard_write_args("task_postpone", {"task_id": 1}, text, TODAY)
+        assert blocked is None, text
+
+    # 但「晚安」不是改期
+    _, blocked = guard_write_args("task_postpone", {"task_id": 1}, "晚安", TODAY)
+    assert blocked
+
+
 def test_postpone_ignores_model_days_when_phrase_present():
     """模型自己算的天数不如原话可靠，有原话时以原话为准。"""
     args, _ = guard_write_args(
