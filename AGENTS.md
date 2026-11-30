@@ -562,7 +562,7 @@ pytest tests -q
   `adapters/device_asr.py` 跑 sherpa-onnx SenseVoice int8，模型放数据卷
   `DEVICE_ASR_MODEL_DIR`、用 `scripts/fetch_asr_model.py` 下）③出声（已落地：
   `adapters/device_audio.py`，edge-tts → **ffmpeg** 转 Ogg/Opus 24k/60ms）
-  ④设备能力（已落地出会话/唤醒词/声纹；拍照 MCP 透传未做）。
+  ④设备能力（已落地出会话/唤醒词/声纹/MCP 透传）。
   VAD/ASR/声纹都放 `adapters/`，别塞进 `assistant` 的编排里。
 - **`listen detect` 是唤醒词，不是「说完了」**（2026-11-29 真机踩到）：固件
   `SendWakeWordDetected` 发 `{"type":"listen","state":"detect","text":"小马"}`，后面
@@ -611,6 +611,17 @@ pytest tests -q
   **不参与鉴权、不当事实依据**。登记两条路：设备上说「记住我的声音，我叫爸爸」走
   `speaker_enroll`（用这一轮录音），或 `scripts/enroll_speaker.py --name --wav`
   预先录。少于 1 秒的音频不登记（算不出稳定声纹）。
+- **设备工具走 MCP 透传**（D96 ④）：hello 里 `features.mcp` 为真时，会话层用同一条
+  WebSocket 的 `type=mcp` 发 `initialize`（带 `capabilities.vision` 指向
+  `/xiaozhi/vision/`）和 `tools/list`，把设备的工具给模型（点换下划线）。模型调用时
+  发 `tools/call` **同步等结果**，再作为普通工具返回进这一轮，**由模型组织回答**
+  （不念设备原文）。`assistant` 只有两个新参数：`device_execute` 和
+  `device_tool_names`；执行在 worker 线程里，用 `run_coroutine_threadsafe` 回事件循环。
+  设备工具的结果也算「工具吐回来的原文」，回复里的长数字照样过出处校验。
+- **拍照是设备自己传图**：JPEG `POST /xiaozhi/vision/`（Bearer `DEVICE_TOKEN`），
+  我们转 data URL 交给 `describe_image`，**响应体是回答的 JSON 字符串**——设备原样
+  嵌进 MCP 应答，回纯文本会让 JSON-RPC 变形。照片不落盘、不进记忆、日志不打内容（D48）。
+  看图地址跟着设备连进来的 Host（或 `DEVICE_WS_URL`）走，不读 `SERVER_HOST`。
 - **别把 FunASR 装进设备链路**：同一个模型 PyTorch 版常驻 3.2GB，ONNX 版 413MB
   （2026-11-29 实测）。设备识别走 sherpa-onnx，`STT_ENABLED` 那条（FunASR，网页按住
   说话）是另一条链路，别混。

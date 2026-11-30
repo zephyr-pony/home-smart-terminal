@@ -139,9 +139,9 @@ Windows 本地就是 `--port COM3`。脚本只读不写，不会打扰正在跑�
 | ① | OTA 应答、握手、`listen`/`abort`、stt/llm/tts 事件 | **已落地**（`adapters/device_ws.py`、`server.py`） |
 | ② | 识别：libopus 解码 + sherpa-onnx SenseVoice int8 + silero VAD 收尾 | **已落地**（`adapters/opus_codec.py`、`adapters/device_asr.py`、`adapters/device_vad.py`） |
 | ③ | 出声：edge-tts → ffmpeg 转 Ogg/Opus（24k/60ms）逐句下发 | **已落地**（`adapters/device_audio.py`） |
-| ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、声纹认人 | **部分落地**（2026-11-30）；MCP 透传（拍照）未做 |
+| ④ | 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、声纹认人、MCP 透传（拍照/音量） | **已落地**（2026-11-30） |
 
-阶段④ 已做的三件（都不需要 MCP）：
+阶段④ 的四件：
 
 - **唤醒词文本**：设备醒来后先把命中的词发上来（`小马` / `小马小马` / …）。这是
   「我在听」的信号，不能当命令丢给模型，否则它要回答「谁是小马」。现在比对
@@ -151,6 +151,7 @@ Windows 本地就是 `--port COM3`。脚本只读不写，不会打扰正在跑�
   `{"type":"session","state":"idle"}` —— **不关连接**：待机保连是我们自己的补丁
   换来的，关掉反而要等 5 秒重连，这段时间提醒会落到网页/推送。
 - **声纹认人**（见下一节）。
+- **MCP 透传**（见下下节）。
 
 ### 声纹（谁在说话）
 
@@ -183,10 +184,34 @@ docker exec xiaoma python3 /app/scripts/enroll_speaker.py --list
 实测（2026-11-30，同一个人 13.6 秒录音切两半）：前半/后半余弦 **0.861**，整段 vs 前半
 **0.974**。远场收音会偏低，真机上叫错/认不出先看阈值，一次挪 0.03，别大改。
 
-还没做：**MCP 透传（拍照）**。设备在 hello 里报 `features.mcp`，上游靠 MCP
-`tools/list` 拿到 `self.camera.take_photo`，调用后拿回图片再走视觉模型。自建之后
-这块要在会话层实现「调设备工具 → 等结果 → 再让模型组织回答」，比协议骨架复杂，
-单独一步做。
+### 设备工具（MCP 透传）
+
+设备在 hello 里报 `features.mcp`，我们就用同一条 WebSocket 上的 `type=mcp` 消息
+（裸 JSON-RPC 2.0）和它对话：
+
+1. `initialize`（旧版 2024-11-05）：顺带把看图地址交给它——
+   `capabilities.vision = {url: http(s)://<设备访问到的地址>/xiaozhi/vision/, token: DEVICE_TOKEN}`。
+2. `tools/list`：拿 `self.camera.take_photo`、`self.audio_speaker.set_volume`、
+   `self.get_device_status` 这些。名字里的点换成下划线（`self.camera.take_photo` →
+   `self_camera_take_photo`）才符合 OpenAI 的 function name，调用时再换回设备的原名。
+3. 模型调用时 `tools/call` 发给设备，**同步等它回**（`DEVICE_TOOL_TIMEOUT_SECONDS`，
+   默认 45 秒：拍照要抓取+编码+上传+视觉，网关忙时 7–10 秒），结果作为普通工具返回
+   回到这一轮，**由模型自己组织回答**——不是把设备原文念出来。设备回错误时也一样
+   交回（「错误：Failed to capture photo」），让模型说没拍到。
+
+拍照是设备自己把 JPEG `POST` 到我们的 `/xiaozhi/vision/`（`Authorization: Bearer
+DEVICE_TOKEN`，带 `Device-Id` 头），我们把图转成 data URL 交给 `describe_image`，
+**响应体是那个回答的 JSON 字符串**——设备会把它原样嵌进 MCP 应答，回纯文本会让
+JSON-RPC 变成畸形 JSON。照片不落盘、不进记忆，日志不打内容（D48）。
+
+几个真机上容易踩的点：
+
+- **清单/执行都在会话层**（`adapters/device_ws.py`），`assistant` 只多两个参数：
+  `device_execute`（同步执行函数）和 `device_tool_names`（哪些工具归设备执行）。
+  执行发生在 worker 线程里，用 `run_coroutine_threadsafe` 回到事件循环发 ws 请求。
+- 清单是异步拿的：没拿到之前只是没有设备工具，**对话不受影响**；设备不回就当没这个能力。
+- 端点 `/xiaozhi/vision/` 由 `DEVICE_TOKEN` 把关：这条能直接让视觉模型跑起来，
+  和 `/v1`、`/xiaozhi/ota/` 一个原则，不能默认对外。
 
 阶段③ 的实现选择（走过弯路，别改）：
 
@@ -257,8 +282,9 @@ python scripts/xiaozhi_probe.py --token "$DEVICE_TOKEN" \
 > **2026-11-29 晚已切真机**（固件 OTA 指到 `:8208`）。下面六条里已过的：识别与
 > 首句延迟（真机一轮「今天天气怎么样」：说完到首句 ~9 秒，和小智时期相当）、
 > 提醒全部播报且念完回待机、唤醒后没人说话 13 秒回待机、OTA 正常应答、
-> 播报中喊「停」（服务端判「停」后立刻 `tts stop`）。
-> 还没验：连续 24 小时、相机 tool_calls（MCP 透传未做）。回退不重刷固件：把服务器
+> 播报中喊「停」（服务端判「停」后立刻 `tts stop`）。声纹与 MCP 透传的代码在
+> 2026-11-30 落地（单测覆盖），真机验收等家里人回来。
+> 还没验：连续 24 小时、相机 tool_calls（MCP 透传已实现，待真机）。回退不重刷固件：把服务器
 > `.env` 的 `DEVICE_WS_URL` 指回 `ws://192.168.2.40:8400/xiaozhi/v1/` 再重建容器。
 
 1. 10 句固定音频，识别文本与现在（小智 + FunASR）一致 ≥ 9/10

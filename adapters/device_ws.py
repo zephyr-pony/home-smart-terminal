@@ -10,12 +10,13 @@
   ② 识别：sherpa-onnx SenseVoice int8 + libopus 解码（`adapters/device_asr.py`、
      `adapters/opus_codec.py`）；`DEVICE_STUB_TEXT` 只在验协议时用
   ③ 出声：edge-tts → ffmpeg 转 Ogg/Opus 24k/60ms（`adapters/device_audio.py`）
-  ④ 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、MCP 透传（拍照）
+  ④ 设备能力：唤醒词文本、结束会话（`handle_exit_intent`）、声纹认人、MCP 透传（拍照/音量）
 
 没有模型/没有 libopus 时**不回话**：只回一条空 stt。宁可安静，也不假装听懂了。
 出声失败只降级成字幕，不要让一轮对话因此断掉。
 """
 import asyncio
+import concurrent.futures
 import json
 import logging
 import re
@@ -70,8 +71,16 @@ INTERRUPT_WORDS = (
 INTERRUPT_EXCEPTIONS = ("别停", "不要停", "不用停")
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
+# MCP 透传（D96 阶段④）：向设备要工具清单（initialize + tools/list）的等待时间。
+# 设备只回一行 JSON，正常情况下 1 秒内就到。
+MCP_TIMEOUT_SECONDS = 8
+# 执行设备工具：拍照 = 抓取 + 编码 + 上传 + 视觉识别，网关忙时 7–10 秒，留足余量
+DEVICE_TOOL_TIMEOUT_SECONDS = 45
 
 _SENTENCE_RE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
+# 设备工具名带点（`self.camera.take_photo`），OpenAI 的 function name 只认
+# `[a-zA-Z0-9_-]`；上游小智也是把点换成下划线再给模型的。
+_TOOL_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 
 logger = logging.getLogger("xiaoma.device")
 
@@ -98,6 +107,70 @@ def ota_payload(ws_url, token, device_version="", timezone_offset=480,
             "token": token or "",
         },
     }
+
+
+def normalize_tool_name(name):
+    """`self.camera.take_photo` → `self_camera_take_photo`（给模型看的名字）。"""
+    cleaned = _TOOL_NAME_RE.sub("_", str(name or "").strip())
+    return cleaned[:64]
+
+
+def device_tools_to_openai(tools):
+    """设备 `tools/list` → (OpenAI schema 列表, 归一化名 → 设备原名)。
+
+    设备上报的就是 MCP 的形状（name / description / inputSchema），字段不用猜。
+    """
+    schemas = []
+    raw_names = {}
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        raw = str(tool.get("name") or "").strip()
+        name = normalize_tool_name(raw)
+        if not name or name in raw_names:
+            continue
+        parameters = tool.get("inputSchema")
+        if not isinstance(parameters, dict) or parameters.get("type") != "object":
+            parameters = {"type": "object", "properties": {}}
+        raw_names[name] = raw
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": str(tool.get("description") or "")[:1024],
+                "parameters": parameters,
+            },
+        })
+    return schemas, raw_names
+
+
+def tool_result_text(result):
+    """设备工具返回 → 给模型看的一段文字。
+
+    拍照回来的是我们自己视觉模型写的一句口语（字符串），直接用；结构化结果
+    原样转 JSON 交给模型（比如 `self.get_device_status` 的设备状态），
+    不要在这里替模型挑字段。
+    """
+    if isinstance(result, str):
+        return result.strip()
+    if result is None:
+        return ""
+    if isinstance(result, bool):
+        return "成功" if result else "失败"
+    if isinstance(result, (int, float)):
+        return str(result)
+    if isinstance(result, dict):
+        content = result.get("content")
+        if isinstance(content, list):
+            texts = [str(part.get("text") or "") for part in content
+                     if isinstance(part, dict)]
+            joined = "".join(text for text in texts if text).strip()
+            if joined:
+                return joined
+    try:
+        return json.dumps(result, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(result)
 
 
 def _is_interrupt(text):
@@ -156,7 +229,7 @@ class DeviceSession:
     def __init__(self, websocket, ask, client_id="device:unknown",
                  stub_text="", transcribe=None, speak_audio=None,
                  wake_words=(), wake_ack="", endpointer=None, barge_in=None,
-                 identify=None, enroll=None, log=None):
+                 identify=None, enroll=None, vision=None, log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -176,6 +249,16 @@ class DeviceSession:
         # enroll(name, frames) → 登记结果。都可能是 None（没模型/没接）。
         self._identify = identify
         self._enroll = enroll
+        # 设备工具（MCP 透传，④）：vision={"url","token"} 让设备拍完照把图 POST 回来。
+        # 没有它也能跑，只是拍照会失败（设备自己会报错，模型如实说）。
+        self._vision = dict(vision or {})
+        # 设备报上来的工具：OpenAI schema + 归一化名→设备原名（点换成下划线）
+        self._device_tools = []
+        self._device_raw_names = {}
+        self._mcp_pending = {}
+        self._mcp_id = 0
+        self._mcp_task = None
+        self._event_loop = None
         self._barge_frames = []
         self._barge_frames_limit = BARGE_IN_FRAMES
         self._barge_task = None
@@ -215,6 +298,7 @@ class DeviceSession:
 
     async def run(self):
         await self.websocket.accept()
+        self._event_loop = asyncio.get_running_loop()
         self._audio_slots = asyncio.Semaphore(AUDIO_PREFETCH)
         hello, pending = await self._read_hello()
         if hello is None:
@@ -238,6 +322,10 @@ class DeviceSession:
             },
         })
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+        # 设备报了自己会 MCP（features.mcp）：要工具清单，拍照/音量这些就由它在本地做。
+        # 不阻塞握手——清单没拿到之前只是没有设备工具，对话照常。
+        if (hello.get("features") or {}).get("mcp"):
+            self._mcp_task = asyncio.create_task(self._mcp_setup())
         # 握手期间排队的消息（重连时可能先到）现在按原序补处理
         for kind, item in pending:
             if kind == "bytes":
@@ -246,6 +334,12 @@ class DeviceSession:
             else:
                 await self._handle(item)
         await self._loop()
+        if self._mcp_task is not None:
+            self._mcp_task.cancel()
+        for future in list(self._mcp_pending.values()):
+            if not future.done():
+                future.cancel()
+        self._mcp_pending.clear()
         print("🔌 设备断开 session=%s 上行 %d 帧 / %d 字节"
               % (self.session_id, self.audio_frames, self.audio_bytes), flush=True)
 
@@ -565,11 +659,126 @@ class DeviceSession:
             await self._send({
                 "type": "tts", "state": "stop", "session_id": self.session_id,
             })
-        elif kind in ("hello", "mcp", "iot", "server", "goodbye"):
-            # ④ 阶段再做：设备工具（拍照/退出会话）走 MCP 透传
+        elif kind == "mcp":
+            # 设备对我们 MCP 请求的应答（tools/call 是异步回来的）
+            self._on_mcp(payload.get("payload") or {})
+        elif kind in ("hello", "iot", "server", "goodbye"):
             self.log.debug("设备消息暂不处理：%s", kind)
         else:
             self.log.debug("不认识的消息类型：%s", kind)
+
+    # ---------- 设备工具（MCP 透传，④）----------
+
+    async def _mcp_setup(self):
+        """要一遍设备工具清单；initialize 顺带把看图回调地址交给它。
+
+        用旧版 `initialize`（2024-11-05）而不是 `server/discover`：这块固件两条都
+        支持，旧版能在握手时把 vision 地址一次配好，`tools/call` 就不用每次带。
+        """
+        vision = {}
+        if self._vision.get("url"):
+            vision = {
+                "url": self._vision["url"],
+                "token": self._vision.get("token") or "",
+            }
+        try:
+            await self._mcp_request("initialize", {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"vision": vision} if vision else {},
+                "clientInfo": {"name": "xiaoma", "version": "1.0"},
+            })
+            tools = []
+            cursor = ""
+            # tools/list 可能分页（固件单页上限 8KB）；设备工具不多，五页足够
+            for _ in range(5):
+                page = await self._mcp_request(
+                    "tools/list", {"cursor": cursor} if cursor else {},
+                )
+                if not isinstance(page, dict):
+                    break
+                tools.extend(page.get("tools") or [])
+                cursor = str(page.get("nextCursor") or "")
+                if not cursor:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print("🛠 设备工具没拿到：%s（不影响对话）" % exc, flush=True)
+            return
+        schemas, raw_names = device_tools_to_openai(tools)
+        self._device_tools = schemas
+        self._device_raw_names = raw_names
+        print("🛠 设备工具（%d）：%s" % (
+            len(raw_names), "、".join(raw_names.values()) or "无",
+        ), flush=True)
+
+    async def _mcp_request(self, method, params=None, timeout=MCP_TIMEOUT_SECONDS):
+        """发一条 MCP 请求，等设备带同一个 id 的应答。"""
+        if self._closed:
+            raise RuntimeError("设备已断开")
+        self._mcp_id += 1
+        request_id = self._mcp_id
+        future = asyncio.get_running_loop().create_future()
+        self._mcp_pending[request_id] = future
+        try:
+            await self._send({
+                "type": "mcp",
+                "session_id": self.session_id,
+                "payload": {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": method,
+                    "params": params or {},
+                },
+            })
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            self._mcp_pending.pop(request_id, None)
+
+    async def call_device_tool(self, name, arguments=None,
+                               timeout=DEVICE_TOOL_TIMEOUT_SECONDS):
+        """让设备执行一个工具（拍照等），返回给它看的一段文字。"""
+        result = await self._mcp_request(
+            "tools/call",
+            {"name": name, "arguments": arguments or {}},
+            timeout=timeout,
+        )
+        return tool_result_text(result)
+
+    def _device_execute(self, name, args):
+        """给 agent loop 用的同步入口（那一轮跑在 worker 线程里）。"""
+        raw = self._device_raw_names.get(name)
+        if not raw:
+            return "错误：设备没有这个工具。"
+        loop = self._event_loop
+        if loop is None or loop.is_closed():
+            return "错误：设备连接已断开。"
+        future = asyncio.run_coroutine_threadsafe(
+            self.call_device_tool(raw, args or {}), loop,
+        )
+        try:
+            # 设备工具本身有超时；这里多留几秒给线程调度，别把它先掐了
+            return future.result(timeout=DEVICE_TOOL_TIMEOUT_SECONDS + 5)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            return "错误：设备没有响应。"
+        except Exception as exc:
+            return "错误：%s" % (str(exc) or "设备没有执行")
+
+    def _on_mcp(self, message):
+        """设备应答 → 唤醒等它的那个请求。"""
+        if not isinstance(message, dict):
+            return
+        future = self._mcp_pending.get(message.get("id"))
+        if future is None or future.done():
+            self.log.debug("设备 MCP 应答没有对应请求：%s", message.get("id"))
+            return
+        error = message.get("error")
+        if error:
+            detail = error.get("message") if isinstance(error, dict) else error
+            future.set_exception(RuntimeError(str(detail or "设备拒绝了这次调用")))
+        else:
+            future.set_result(message.get("result"))
 
     # ---------- 待机回落 ----------
 
@@ -689,7 +898,9 @@ class DeviceSession:
                 speaker = None
 
         try:
-            result = await asyncio.to_thread(self._ask, text, speaker)
+            result = await asyncio.to_thread(
+                self._ask, text, speaker, self._device_tools, self._device_execute,
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:

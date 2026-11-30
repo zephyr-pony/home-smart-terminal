@@ -278,12 +278,17 @@ class Assistant:
 
     def process_text(self, text, client_id=None, on_delta=None, device_camera=False,
                      task_id=None, attachment=None, extra_tools=None, speaker=None,
-                     allow_subagent=False):
+                     allow_subagent=False, device_execute=None,
+                     device_tool_names=None):
         """处理用户文本，并记一条「这轮有没有开思考」（D63）。
 
         记录只是一次本地追加，不联网、不调模型；写失败也不影响回答。
         extra_tools 是调用方（`/v1`）转来的外部工具 schema，模型一调用就原样交回
         调用方执行——小智服务端自己的插件（如 `handle_exit_intent`）走这条。
+        device_execute 是设备工具的执行函数 `(name, args) -> str`（D96 阶段④）：
+        设备报上来的工具（拍照、音量、状态）在本轮里当场执行，结果回给模型组织回答，
+        不再走 `device_call` 交回调用方。`device_tool_names` 标明哪些是设备工具——
+        `extra_tools` 里剩下的（结束会话、登记声纹）仍然交回会话层处理。
         speaker 是小智声纹认出来的人（`{"speaker_id", "name"}`），只用来说话时称呼，
         不参与鉴权、也不改任何写操作流程（D88）。
         allow_subagent 只由网页文字和 CLI 传 True（D89）：子任务要几十秒，
@@ -295,6 +300,8 @@ class Assistant:
                 text, client_id, on_delta=on_delta, device_camera=device_camera,
                 task_id=task_id, attachment=attachment, extra_tools=extra_tools,
                 speaker=speaker, allow_subagent=allow_subagent,
+                device_execute=device_execute,
+                device_tool_names=device_tool_names,
             )
         finally:
             state = getattr(self._turn, "state", None)
@@ -329,7 +336,8 @@ class Assistant:
 
     def _process_text_inner(self, text, client_id=None, on_delta=None, device_camera=False,
                             task_id=None, attachment=None, extra_tools=None, speaker=None,
-                            allow_subagent=False):
+                            allow_subagent=False, device_execute=None,
+                            device_tool_names=None):
         """处理用户文本输入，返回结构化结果 dict。
 
         Args:
@@ -340,6 +348,7 @@ class Assistant:
                 上下文，让「完成了 / 延期」指向那一条；不落库、不进历史。
             speaker: 声纹认出来的人（`{"speaker_id", "name"}`）。只在这一轮作为
                 称呼线索，不进历史、不参与鉴权。
+            device_execute: 设备工具的执行函数（D96 阶段④），见 `process_text`。
 
         Returns:
             dict: {"type": ..., "reply": str, ...}
@@ -445,6 +454,7 @@ class Assistant:
                 text, client_id, on_delta, device_camera=device_camera,
                 task_id=task_id, attachment=attachment, extra_tools=extra_tools,
                 speaker=speaker, allow_subagent=allow_subagent,
+                device_execute=device_execute, device_tool_names=device_tool_names,
             )
         except ConfirmationRequired as exc:
             self._record_turn(client_id, text, exc.reply)
@@ -1096,7 +1106,7 @@ class Assistant:
 
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,
                     task_id=None, attachment=None, extra_tools=None, speaker=None,
-                    allow_subagent=False):
+                    allow_subagent=False, device_execute=None, device_tool_names=None):
         """手写 agent loop：LLM 决策 → 执行工具 → 结果回传 → 再决策，最多 N 轮。
 
         client_id 用于取该客户端的最近对话，作为多轮上下文注入 messages。
@@ -1111,8 +1121,10 @@ class Assistant:
             device_camera 时还可能返回 device_call（这一轮交给设备端执行，不落库也不生成回复）。
         """
         sys_prompt = self._system_prompt(device_camera)
-        # 调用方转来的外部工具（小智服务端插件）：schema 照发，模型一调用就交回去执行
+        # 调用方转来的外部工具（小智服务端插件 / 设备 MCP 工具）：schema 照发；
+        # 设备工具由 device_execute 当场执行，其余原样交回调用方。
         extra_tools = [t for t in (extra_tools or []) if isinstance(t, dict)]
+        device_tool_names = set(device_tool_names or ())
         passthrough_names = set()
         for item in extra_tools:
             fn = item.get("function") or {}
@@ -1273,6 +1285,25 @@ class Assistant:
                         })
                         continue
                     if name in passthrough_names:
+                        # 设备报上来的 MCP 工具（拍照、音量、设备状态）：当场执行，
+                        # 结果作为工具返回继续这一轮，让模型自己组织回答。
+                        if device_execute is not None and name in device_tool_names:
+                            try:
+                                device_result = device_execute(name, args or {})
+                            except Exception as exc:
+                                device_result = "错误：设备没能执行（%s）" % exc
+                            if device_result is None or device_result == "":
+                                device_result = "完成"
+                            if name not in used_tool_names:
+                                used_tools.append(name)
+                                used_tool_names.add(name)
+                            executed_results.append(str(device_result))
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc.get("id", ""),
+                                "content": str(device_result),
+                            })
+                            continue
                         # 小智服务端自己的插件（如 handle_exit_intent）：我们没有实现，
                         # 原样交回调用方去执行——它执行完会关会话，设备回待机。
                         device_call = {"name": name, "arguments": args or {}}

@@ -1769,6 +1769,63 @@ def _device_ws_url(host):
     return "ws://%s/xiaozhi/v1/" % host
 
 
+def _device_vision_url(host):
+    """设备拍完照往哪传：和 websocket 同一个入口，换成 http 的路径。
+
+    地址必须在设备能访问到的那一面上，所以跟着它连进来的 Host 走，不读
+    SERVER_HOST（容器里那是 0.0.0.0，设备访问不到）。
+    """
+    base = DEVICE_WS_URL
+    if base:
+        scheme = "https://" if base.startswith("wss://") else "http://"
+        rest = base.split("://", 1)[1] if "://" in base else base
+        return scheme + rest.split("/", 1)[0] + "/xiaozhi/vision/"
+    host = str(host or "").strip()
+    if not host:
+        return ""
+    return "http://%s/xiaozhi/vision/" % host
+
+
+@app.post("/xiaozhi/vision/")
+async def device_vision(
+    question: str = Form(""),
+    file: UploadFile = File(...),
+    authorization: str = Header(""),
+    device_id: str = Header("", alias="Device-Id"),
+):
+    """设备拍完照自己 POST 过来（D96 阶段④）。
+
+    设备拿到的就是这条 URL（MCP `initialize` 里给），拍完带上 `Authorization:
+    Bearer <DEVICE_TOKEN>` 把 JPEG 传上来，再把**响应体原样**当工具结果交回模型。
+    所以这里必须回一个合法 JSON 值——回纯文本会让那条 MCP 应答变成畸形 JSON。
+    照片只在这一问里用一次：不落盘、不进记忆、日志不打内容（D48）。
+    """
+    if not DEVICE_TOKEN:
+        raise HTTPException(status_code=503, detail="设备语音入口未启用")
+    token = authorization[7:].strip() if authorization.lower().startswith("bearer ") \
+        else ""
+    if not secrets.compare_digest(token, DEVICE_TOKEN):
+        raise HTTPException(status_code=401, detail="令牌不对")
+    if assistant is None:
+        raise HTTPException(status_code=503, detail="服务尚未就绪")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="没有图片")
+    # QVGA JPEG 一般 20–60KB；几 MB 说明不是摄像头的图，别往视觉模型里塞
+    if len(data) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="图片太大")
+    mime = str(file.content_type or "image/jpeg")
+    client_id = "device:%s" % (str(device_id or "").strip()[:64] or "unknown")
+    image_url = "data:%s;base64,%s" % (
+        mime, base64.b64encode(data).decode("ascii"),
+    )
+    reply = await asyncio.to_thread(
+        assistant.describe_image, question.strip(), [image_url], client_id,
+    )
+    return Response(content=json.dumps(reply, ensure_ascii=False),
+                    media_type="application/json")
+
+
 @app.post("/xiaozhi/ota/")
 async def device_ota(request: Request):
     """设备开机/重连来拿配置（形状照小智上游，见 adapters/device_ws.py）。"""
@@ -1836,10 +1893,14 @@ async def device_voice_ws(websocket: WebSocket):
     device_id = str(websocket.headers.get("device-id", "") or "")[:64]
     client_id = "device:%s" % (device_id or "unknown")
 
-    def ask(text, speaker=None):
+    def ask(text, speaker=None, device_tools=None, device_execute=None):
+        schemas = list(device_tools or [])
         return assistant.process_text(
-            text, client_id, extra_tools=[_DEVICE_EXIT_TOOL, _DEVICE_SPEAKER_TOOL],
+            text, client_id,
+            extra_tools=[_DEVICE_EXIT_TOOL, _DEVICE_SPEAKER_TOOL] + schemas,
             speaker=speaker,
+            device_execute=device_execute,
+            device_tool_names={t["function"]["name"] for t in schemas},
         )
 
     def identify(frames):
@@ -1893,6 +1954,10 @@ async def device_voice_ws(websocket: WebSocket):
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
         endpointer=endpointer, barge_in=barge_in,
         identify=identify, enroll=enroll,
+        vision={
+            "url": _device_vision_url(websocket.headers.get("host")),
+            "token": DEVICE_TOKEN,
+        },
     )
     # 提醒要能找到这条连接（`_notify`）：设备连着我们，就不该再绕小智桥
     device_sessions.add(session)

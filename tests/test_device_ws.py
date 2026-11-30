@@ -207,6 +207,244 @@ def test_split_sentences_prefers_a_comma_and_drops_orphan_punctuation():
     assert split_sentences("字" * 60 + "。") == ["字" * 60]
 
 
+# ---------- 设备工具（MCP 透传）----------
+
+def test_device_tools_are_renamed_for_the_model_and_keep_the_raw_name():
+    """`self.camera.take_photo` → `self_camera_take_photo`：函数名只认字母数字下划线，
+    调用时还得换回设备的原名。"""
+    schemas, raw_names = device_ws_module.device_tools_to_openai([
+        {
+            "name": "self.camera.take_photo",
+            "description": "take a photo",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"question": {"type": "string"}},
+                "required": ["question"],
+            },
+        },
+        {"name": "self.audio_speaker.set_volume", "description": "volume",
+         "inputSchema": {"type": "object", "properties": {}}},
+    ])
+
+    assert [item["function"]["name"] for item in schemas] == [
+        "self_camera_take_photo", "self_audio_speaker_set_volume",
+    ]
+    assert raw_names["self_camera_take_photo"] == "self.camera.take_photo"
+    assert schemas[0]["function"]["parameters"]["required"] == ["question"]
+
+
+def test_device_tool_without_a_schema_still_gets_a_valid_one():
+    schemas, _ = device_ws_module.device_tools_to_openai([{"name": "weird.name"}])
+    parameters = schemas[0]["function"]["parameters"]
+    assert parameters["type"] == "object"
+
+
+def test_device_tool_result_text_keeps_the_vision_answer():
+    """拍照回来的是视觉模型写的一句人话，原样交给模型；别包 JSON 让它念出来。"""
+    assert device_ws_module.tool_result_text("桌上有两个杯子。") == "桌上有两个杯子。"
+    assert device_ws_module.tool_result_text(True) == "成功"
+    assert device_ws_module.tool_result_text(
+        {"content": [{"type": "text", "text": "音量调到 40 了"}]}
+    ) == "音量调到 40 了"
+
+
+def test_device_vision_url_follows_the_websocket_entry(monkeypatch):
+    """看图地址跟着设备连进来的那一面走（容器里 SERVER_HOST 是 0.0.0.0，设备访问不到）。"""
+    monkeypatch.setattr(server, "DEVICE_WS_URL", "")
+    assert server._device_vision_url("192.168.2.40:8208") == \
+        "http://192.168.2.40:8208/xiaozhi/vision/"
+
+    monkeypatch.setattr(server, "DEVICE_WS_URL",
+                        "ws://192.168.2.40:8208/xiaozhi/v1/")
+    assert server._device_vision_url("") == \
+        "http://192.168.2.40:8208/xiaozhi/vision/"
+
+
+def test_device_tools_are_asked_for_and_run_for_the_model(monkeypatch):
+    """设备报 features.mcp：要工具清单，模型调用时由会话层发 tools/call 执行，
+    结果回到模型上下文里，让它自己组织回答（不是把设备原文念出来）。"""
+    seen = {}
+
+    class ToolAssistant:
+        def process_text(self, text, client_id=None, **kwargs):
+            seen["names"] = set(kwargs.get("device_tool_names") or ())
+            execute = kwargs.get("device_execute")
+            seen["result"] = execute(
+                "self_camera_take_photo", {"question": "桌上有什么"}
+            )
+            return {"type": "chat", "reply": "我看到了：%s" % seen["result"]}
+
+    _configure(monkeypatch, stub="桌上有什么", assistant=ToolAssistant())
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        ws.send_json({
+            "type": "hello", "version": 1, "transport": "websocket",
+            "features": {"mcp": True},
+            "audio_params": {
+                "format": "opus", "sample_rate": 16000,
+                "channels": 1, "frame_duration": 60,
+            },
+        })
+        hello = ws.receive_json()
+        assert hello["type"] == "hello"
+
+        initialize = ws.receive_json()
+        assert initialize["type"] == "mcp"
+        assert initialize["payload"]["method"] == "initialize"
+        vision = initialize["payload"]["params"]["capabilities"]["vision"]
+        assert vision["url"] == "http://testserver/xiaozhi/vision/"
+        ws.send_json({"type": "mcp", "payload": {
+            "jsonrpc": "2.0", "id": initialize["payload"]["id"],
+            "result": {"protocolVersion": "2024-11-05"},
+        }})
+
+        listing = ws.receive_json()
+        assert listing["payload"]["method"] == "tools/list"
+        ws.send_json({"type": "mcp", "payload": {
+            "jsonrpc": "2.0", "id": listing["payload"]["id"],
+            "result": {"tools": [{
+                "name": "self.camera.take_photo",
+                "description": "take a photo",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"question": {"type": "string"}},
+                    "required": ["question"],
+                },
+            }]},
+        }})
+        # tools/list 的应答是异步处理的：等会话真的收下清单再开一轮
+        time.sleep(0.2)
+
+        session_id = hello["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+
+        events = []
+        for _ in range(20):
+            event = ws.receive_json()
+            events.append(event)
+            if event.get("type") == "mcp" and \
+                    event["payload"].get("method") == "tools/call":
+                assert event["payload"]["params"]["name"] == \
+                    "self.camera.take_photo"
+                ws.send_json({"type": "mcp", "payload": {
+                    "jsonrpc": "2.0", "id": event["payload"]["id"],
+                    "result": "桌上有一只白杯子。",
+                }})
+            if event.get("type") == "tts" and event.get("state") == "stop":
+                break
+
+    assert "self_camera_take_photo" in seen["names"]
+    assert seen["result"] == "桌上有一只白杯子。"
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "桌上有一只白杯子" in spoken
+
+
+def test_device_tool_failure_is_reported_not_invented(monkeypatch):
+    """设备回错误（拍照失败）时如实交回模型，不能编一个「看到了」。"""
+    seen = {}
+
+    class ToolAssistant:
+        def process_text(self, text, client_id=None, **kwargs):
+            seen["result"] = kwargs.get("device_execute")(
+                "self_camera_take_photo", {"question": "看看"}
+            )
+            return {"type": "chat", "reply": seen["result"]}
+
+    _configure(monkeypatch, stub="看看有什么", assistant=ToolAssistant())
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        ws.send_json({
+            "type": "hello", "version": 1, "transport": "websocket",
+            "features": {"mcp": True},
+            "audio_params": {"format": "opus", "sample_rate": 16000,
+                             "channels": 1, "frame_duration": 60},
+        })
+        hello = ws.receive_json()
+        initialize = ws.receive_json()
+        ws.send_json({"type": "mcp", "payload": {
+            "jsonrpc": "2.0", "id": initialize["payload"]["id"], "result": {},
+        }})
+        listing = ws.receive_json()
+        ws.send_json({"type": "mcp", "payload": {
+            "jsonrpc": "2.0", "id": listing["payload"]["id"],
+            "result": {"tools": [{"name": "self.camera.take_photo",
+                                  "inputSchema": {"type": "object",
+                                                  "properties": {}}}]},
+        }})
+        time.sleep(0.2)
+
+        session_id = hello["session_id"]
+        ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+        ws.send_bytes(b"\x00" * 40)
+        ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+
+        for _ in range(20):
+            event = ws.receive_json()
+            if event.get("type") == "mcp" and \
+                    event["payload"].get("method") == "tools/call":
+                ws.send_json({"type": "mcp", "payload": {
+                    "jsonrpc": "2.0", "id": event["payload"]["id"],
+                    "error": {"code": -32603, "message": "Failed to capture photo"},
+                }})
+            if event.get("type") == "tts" and event.get("state") == "stop":
+                break
+
+    assert seen["result"].startswith("错误：")
+    assert "Failed to capture photo" in seen["result"]
+
+
+def test_device_photo_upload_answers_with_a_json_string(monkeypatch):
+    """设备把照片 POST 过来：响应体必须是合法 JSON 值（它原样当工具结果）。"""
+
+    class VisionAssistant:
+        def __init__(self):
+            self.seen = None
+
+        def describe_image(self, question, images, client_id="xiaozhi"):
+            self.seen = (question, images, client_id)
+            return "桌上有一个杯子。"
+
+    vision = VisionAssistant()
+    monkeypatch.setattr(server, "DEVICE_TOKEN", "dev-token")
+    monkeypatch.setattr(server, "assistant", vision)
+    client = TestClient(server.app)
+
+    response = client.post(
+        "/xiaozhi/vision/",
+        data={"question": "桌上有什么"},
+        files={"file": ("camera.jpg", b"\xff\xd8jpeg-bytes", "image/jpeg")},
+        headers={"Authorization": "Bearer dev-token", "Device-Id": "aa:bb"},
+    )
+
+    assert response.status_code == 200
+    assert json.loads(response.text) == "桌上有一个杯子。"
+    question, images, client_id = vision.seen
+    assert question == "桌上有什么"
+    assert images[0].startswith("data:image/jpeg;base64,")
+    assert client_id == "device:aa:bb"
+
+
+def test_device_photo_upload_needs_the_device_token(monkeypatch):
+    monkeypatch.setattr(server, "DEVICE_TOKEN", "dev-token")
+    client = TestClient(server.app)
+
+    response = client.post(
+        "/xiaozhi/vision/",
+        data={"question": "桌上有什么"},
+        files={"file": ("camera.jpg", b"jpeg", "image/jpeg")},
+        headers={"Authorization": "Bearer wrong", "Device-Id": "aa:bb"},
+    )
+
+    assert response.status_code == 401
+
+
 # ---------- OTA 接口 ----------
 
 def test_ota_answers_with_websocket_url_and_token(monkeypatch):
@@ -584,7 +822,7 @@ def test_tts_stop_waits_until_the_audio_is_almost_done():
             yield b"\x09"
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None: {"reply": ""}, speak_audio=audio,
+        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""}, speak_audio=audio,
     )
     session.session_id = "s"
 
@@ -615,7 +853,7 @@ def test_shouting_stop_during_playback_cuts_the_reply_off():
             await asyncio.sleep(0.01)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None: {"reply": ""},
+        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""},
         transcribe=lambda frames: "停", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -650,7 +888,7 @@ def test_playback_audio_that_is_not_an_interrupt_keeps_playing():
             await asyncio.sleep(0.005)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None: {"reply": ""},
+        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""},
         transcribe=lambda frames: "。", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -685,7 +923,7 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
     """服务端主动播报：没有 stt、不进模型，念完下发 session idle 但不断连接。"""
     websocket = _FakeWebSocket()
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None: {"reply": ""}, client_id="device:aa:bb",
+        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""}, client_id="device:aa:bb",
     )
     session.session_id = "s-reminder"
 

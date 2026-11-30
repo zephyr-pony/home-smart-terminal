@@ -416,7 +416,7 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `API_TOKEN` | 空 | API Bearer Token；局域网使用建议必填 |
 | `MCP_TOKEN` | 空 | 小智 MCP 接入点令牌（`?token=`）；留空则接入点关闭 |
 | `DISPLAY_TOKEN` | 空 | ESP32 待机屏只读令牌（请求头 `X-Display-Token`）；和 `API_TOKEN` 分开，留空则接口关闭 |
-| `DEVICE_TOKEN` | 空 | 设备语音 WebSocket 令牌，设备从 OTA 应答里拿；留空则 `/xiaozhi/ota/`、`/xiaozhi/v1/` 关闭（D96） |
+| `DEVICE_TOKEN` | 空 | 设备语音令牌（WebSocket 连接与看图上传都用它），设备从 OTA 应答里拿；留空则 `/xiaozhi/ota/`、`/xiaozhi/v1/`、`/xiaozhi/vision/` 关闭（D96） |
 | `DEVICE_STUB_TEXT` | 空 | 原型用：固定「识别结果」验协议；空 = 只握手不回话 |
 | `DEVICE_WS_URL` | 空 | 设备该连回来的 ws 地址；留空按 `Host` 头拼 |
 | `DEVICE_ASR_MODEL_DIR` | `$DATA_DIR/models/sense_voice` | 设备语音的 SenseVoice int8 模型目录；用 `scripts/fetch_asr_model.py` 下 |

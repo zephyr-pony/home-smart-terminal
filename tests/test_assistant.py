@@ -681,6 +681,89 @@ def test_passthrough_tool_goes_back_to_caller():
     assert len(llm.calls) == 1  # 服务端执行工具后自己会说告别语，不再花一轮
 
 
+DEVICE_CAMERA_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "self_camera_take_photo",
+        "description": "take a photo and explain it",
+        "parameters": {
+            "type": "object",
+            "properties": {"question": {"type": "string"}},
+            "required": ["question"],
+        },
+    },
+}
+
+
+def test_device_tool_is_executed_in_the_loop_and_the_model_answers():
+    """设备工具（MCP 透传，D96 ④）当场执行：结果作为工具返回，模型据此组织回答。"""
+    llm = ScriptedLLM([
+        _tool_call_reply("self_camera_take_photo", {"question": "桌上有什么"}),
+        _stop_reply("桌上有一只白杯子。"),
+    ])
+    assistant = make_assistant(llm)
+    calls = []
+
+    def execute(name, args):
+        calls.append((name, args))
+        return "白色的马克杯，旁边有一本书。"
+
+    result = assistant.process_text(
+        "看看桌上有什么", "device:aa",
+        extra_tools=[DEVICE_CAMERA_SCHEMA],
+        device_execute=execute,
+        device_tool_names={"self_camera_take_photo"},
+    )
+
+    assert calls == [("self_camera_take_photo", {"question": "桌上有什么"})]
+    assert result["type"] == "chat"
+    assert result["reply"] == "桌上有一只白杯子。"
+    assert result["used_tools"] == ["self_camera_take_photo"]
+    tool_messages = [m for m in llm.calls[1] if m.get("role") == "tool"]
+    assert tool_messages and "白色的马克杯" in tool_messages[0]["content"]
+
+
+def test_device_tool_failure_is_handed_back_instead_of_raising():
+    """设备执行失败要如实成为工具结果，让模型说没拍到，而不是抛出去断掉这一轮。"""
+    llm = ScriptedLLM([
+        _tool_call_reply("self_camera_take_photo", {"question": "看看"}),
+        _stop_reply("这次没拍成，等一下再试？"),
+    ])
+    assistant = make_assistant(llm)
+
+    def execute(name, args):
+        raise RuntimeError("设备没有响应")
+
+    result = assistant.process_text(
+        "看看有什么", "device:aa",
+        extra_tools=[DEVICE_CAMERA_SCHEMA],
+        device_execute=execute,
+        device_tool_names={"self_camera_take_photo"},
+    )
+
+    assert result["reply"] == "这次没拍成，等一下再试？"
+    tool_messages = [m for m in llm.calls[1] if m.get("role") == "tool"]
+    assert "设备没有响应" in tool_messages[0]["content"]
+
+
+def test_passthrough_tool_without_an_executor_still_goes_to_the_caller():
+    """给了执行器但不在设备工具名单里（结束会话、登记声纹）仍交回会话层。"""
+    llm = ScriptedLLM([
+        _tool_call_reply("handle_exit_intent", {"say_goodbye": "好"}),
+    ])
+    assistant = make_assistant(llm)
+
+    result = assistant.process_text(
+        "再见", "device:aa",
+        extra_tools=[EXIT_INTENT_SCHEMA, DEVICE_CAMERA_SCHEMA],
+        device_execute=lambda name, args: "不该执行",
+        device_tool_names={"self_camera_take_photo"},
+    )
+
+    assert result["type"] == "device_call"
+    assert result["device_call"]["name"] == "handle_exit_intent"
+
+
 def test_camera_look_without_device_says_it_cannot():
     llm = ScriptedLLM([
         _tool_call_reply("camera_look", {"question": "桌上有什么"}),
