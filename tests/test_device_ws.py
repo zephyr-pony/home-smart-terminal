@@ -1312,6 +1312,36 @@ def test_wake_word_is_acknowledged_not_treated_as_a_request(monkeypatch):
     assert fake.calls == []  # 没进模型
 
 
+def test_wake_word_right_after_detect_is_not_acknowledged_twice():
+    """detect 时已经答过「在呢」；用户紧接着又说了一声「小马」，不能再答一遍——
+    第二次应答会把下一句的开头盖掉（真机 2026-11-30：「小马，今天有什么提醒」
+    只到「有什么提醒？」）。"""
+    def make():
+        session = device_ws_module.DeviceSession(
+            _FakeWebSocket(), lambda *a, **k: {"reply": ""}, stub_text="小马",
+            wake_ack="在呢，你说。", wake_words=("小马",),
+        )
+        session.session_id = "s1"
+        spoken = []
+
+        async def record(text):
+            spoken.append(text)
+
+        session._speak = record
+        return session, spoken
+
+    session, spoken = make()
+    session._acked_at = time.monotonic()
+    asyncio.run(session._run_turn())
+    assert spoken == []
+
+    # 隔久了（不是紧接着的那一声）照常应答
+    session, spoken = make()
+    session._acked_at = time.monotonic() - 60
+    asyncio.run(session._run_turn())
+    assert spoken == ["在呢，你说。"]
+
+
 def test_wake_word_with_punctuation_still_matches(monkeypatch):
     fake = _configure(monkeypatch, stub="小马小马？")
     client = TestClient(server.app)

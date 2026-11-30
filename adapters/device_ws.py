@@ -77,6 +77,9 @@ INTERRUPT_WORDS = (
 INTERRUPT_EXCEPTIONS = ("别停", "不要停", "不用停")
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
+# 唤醒应答的防重复窗口：detect 时已经答过「在呢」，紧接着转成一轮的「小马」
+# 别再答一遍（第二次应答会把用户下一句的开头盖掉）
+WAKE_ACK_REPEAT_SECONDS = 5
 # 提醒播完之后，下一轮对话把「刚提醒的是哪条任务」带上（和网页点通知的绑定一致，
 # 网页那边是 10 分钟）。人一般听完就回一句「完成了」；过期就不猜了。
 REMINDER_BIND_SECONDS = 10 * 60
@@ -412,6 +415,8 @@ class DeviceSession:
         self._realtime = False
         self._fallback_ms = 0
         self._ack_task = None
+        # 上次唤醒应答的时刻（detect 时）；防止同一句「小马」再触发一次应答
+        self._acked_at = 0.0
         # 我们在出声（提醒播报）：这时设备上行的都是扬声器回声，不能收
         self._speaking = False
         # `_speak` 的嵌套层数（应答 + 一轮不会嵌套，但提醒里可能）
@@ -794,6 +799,7 @@ class DeviceSession:
             return
         if heard and not self._is_wake_word(heard):
             return
+        self._acked_at = time.monotonic()
         task = asyncio.ensure_future(self._speak(self.wake_ack))
         self._ack_task = task
 
@@ -1093,7 +1099,10 @@ class DeviceSession:
         # ④ 唤醒词：设备醒来后先把命中的词发上来（"小马"/"小马小马"…）。
         # 这是「我在听」的信号，不是请求——当命令去答会变成「谁是小马」。
         if self._is_wake_word(text):
-            if self.wake_ack:
+            # 刚在 detect 时答过「在呢」就别再答一遍：用户常常是「小马」说完
+            # 紧接着说下一句，第二次应答会把开头几个字盖掉（2026-11-30 真机：
+            # 「小马，今天有什么提醒」只到「有什么提醒？」）。
+            if self.wake_ack and time.monotonic() - self._acked_at > WAKE_ACK_REPEAT_SECONDS:
                 await self._speak(self.wake_ack)
             return
 
