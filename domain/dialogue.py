@@ -15,9 +15,27 @@ import threading
 from datetime import datetime, timedelta
 
 from config import DIALOGUE_DB_PATH, DIALOGUE_ENABLED, DIALOGUE_KEEP_DAYS
+from domain.migrate import add_column, ensure_schema
 
 # 只收这两类；工具调用、系统提示、设备事件不进这里
 ROLES = ("user", "assistant")
+
+# 库结构版本（见 domain/migrate.py）：1 = 原始 turns；2 = 声纹名字 speaker
+DIALOGUE_MIGRATIONS = [
+    [
+        """
+        CREATE TABLE IF NOT EXISTS turns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id TEXT DEFAULT '',
+            role TEXT NOT NULL,
+            text TEXT NOT NULL,
+            at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_turns_at ON turns (at)",
+    ],
+    lambda conn: add_column(conn, "turns", "speaker", "TEXT DEFAULT ''"),
+]
 
 
 class DialogueStore:
@@ -34,35 +52,12 @@ class DialogueStore:
             os.makedirs(folder, exist_ok=True)
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         with self._lock:
-            self.conn.execute("""
-                CREATE TABLE IF NOT EXISTS turns (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    client_id TEXT DEFAULT '',
-                    role TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    at TEXT NOT NULL,
-                    speaker TEXT DEFAULT ''
-                )
-            """)
-            self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_turns_at ON turns (at)"
+            ensure_schema(
+                self.conn, "dialogue", DIALOGUE_MIGRATIONS,
+                self.path if self.path != ":memory:" else None,
             )
-            self._add_speaker_column()
         # 启动时先清一次：服务停了一周再开，不该把过期原文留着
         self.purge()
-
-    def _add_speaker_column(self):
-        """老库补 `speaker` 列（D84 的「按人分」）：已经有就不动。
-
-        不改历史行：老数据本来就没记是谁说的，编一个默认名字比空着更糟。
-        """
-        columns = {
-            row[1] for row in self.conn.execute("PRAGMA table_info(turns)")
-        }
-        if "speaker" not in columns:
-            self.conn.execute(
-                "ALTER TABLE turns ADD COLUMN speaker TEXT DEFAULT ''"
-            )
 
     def add(self, client_id, role, text, at=None, speaker=""):
         """记一句；返回是否真的写入（关掉、空文本、坏角色都返回 False）。

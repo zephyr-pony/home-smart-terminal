@@ -11,6 +11,7 @@ import threading
 from datetime import datetime, timedelta
 
 from config import TASKS_DB_PATH
+from domain.migrate import add_column, ensure_schema
 
 TASK_TYPES = ("bill", "schedule", "custom")
 # 周期提醒：留空 = 一次性。只支持这三种，够家庭场景用，不做完整 RRULE。
@@ -26,6 +27,32 @@ _COLUMNS = (
     "id, type, title, due_at, status, entity_id, payload, "
     "created_at, reminded_at, completed_at, recur, mode"
 )
+
+# 库结构版本（见 domain/migrate.py）。1 = 一次性任务；2 = 周期 recur；
+# 3 = 软/硬提醒 mode；4 = 到期索引（要在 recur/mode 补完列之后建）
+TASKS_MIGRATIONS = [
+    [
+        """
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            due_at TEXT,
+            status TEXT DEFAULT 'pending',
+            entity_id INTEGER,
+            payload TEXT DEFAULT '{}',
+            created_at TEXT,
+            reminded_at TEXT,
+            completed_at TEXT
+        )
+        """,
+    ],
+    lambda conn: add_column(conn, "tasks", "recur", "TEXT DEFAULT ''"),
+    lambda conn: add_column(
+        conn, "tasks", "mode", "TEXT DEFAULT '%s'" % DEFAULT_MODE,
+    ),
+    ["CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(status, due_at)"],
+]
 
 
 def _parse_due(value):
@@ -61,39 +88,15 @@ class Tasks:
             if db_dir:
                 os.makedirs(db_dir, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(db_path or ":memory:", check_same_thread=False)
+        self._db_path = db_path or ":memory:"
+        self.conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._create_schema()
         self.conn.commit()
 
     def _create_schema(self):
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS tasks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                due_at TEXT,
-                status TEXT DEFAULT 'pending',
-                entity_id INTEGER,
-                payload TEXT DEFAULT '{}',
-                created_at TEXT,
-                reminded_at TEXT,
-                completed_at TEXT,
-                recur TEXT DEFAULT '',
-                mode TEXT DEFAULT 'timely'
-            )
-        """)
-        # 老库补列：2026-11-23 之前建的 tasks 只有一次性任务
-        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(tasks)")}
-        if "recur" not in columns:
-            self.conn.execute("ALTER TABLE tasks ADD COLUMN recur TEXT DEFAULT ''")
-        # 软提醒（D81）：老数据一律 timely，升级后提醒时间不变
-        if "mode" not in columns:
-            self.conn.execute(
-                "ALTER TABLE tasks ADD COLUMN mode TEXT DEFAULT '%s'" % DEFAULT_MODE
-            )
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_tasks_due "
-            "ON tasks(status, due_at)"
+        ensure_schema(
+            self.conn, "tasks", TASKS_MIGRATIONS,
+            self._db_path if self._db_path != ":memory:" else None,
         )
 
     def add(self, title, due_at=None, type="custom", entity_id=None, payload=None,

@@ -11,8 +11,64 @@ import threading
 from datetime import datetime, timedelta
 
 from config import AGENT_DB_PATH, PENDING_ACTION_TTL_SECONDS
+from domain.migrate import add_column, ensure_schema
 
 _JUNK_RE = re.compile(r"[\s，。！？、,.!?~～…]+")
+
+# 库结构版本（见 domain/migrate.py）。1 = 实体/待澄清/提案/设备事件；
+# 2 = 待澄清动作的 action_type（两阶段提交的载荷类型）；3 = payload
+AGENT_MIGRATIONS = [
+    [
+        """
+        CREATE TABLE IF NOT EXISTS entities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            type TEXT NOT NULL,
+            canonical_name TEXT NOT NULL,
+            aliases TEXT DEFAULT '[]',
+            created_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS pending_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id TEXT NOT NULL,
+            original_text TEXT NOT NULL,
+            missing_slot TEXT NOT NULL,
+            question TEXT NOT NULL,
+            candidates TEXT DEFAULT '[]',
+            created_at TEXT,
+            expires_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_pending_conversation "
+        "ON pending_actions(conversation_id)",
+        """
+        CREATE TABLE IF NOT EXISTS proposals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL,
+            result TEXT,
+            idempotency_key TEXT,
+            created_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_proposals_key "
+        "ON proposals(idempotency_key, created_at)",
+        """
+        CREATE TABLE IF NOT EXISTS home_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            last_value TEXT,
+            last_alert_at TEXT,
+            UNIQUE(kind, entity_id)
+        )
+        """,
+    ],
+    lambda conn: add_column(conn, "pending_actions", "action_type", "TEXT"),
+    lambda conn: add_column(conn, "pending_actions", "payload", "TEXT"),
+]
 
 
 def normalize_text(text):
@@ -27,76 +83,16 @@ class AgentStore:
             if db_dir:
                 os.makedirs(db_dir, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(db_path or ":memory:", check_same_thread=False)
+        self._db_path = db_path or ":memory:"
+        self.conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._create_schema()
         self.conn.commit()
 
     def _create_schema(self):
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS entities (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                type TEXT NOT NULL,
-                canonical_name TEXT NOT NULL,
-                aliases TEXT DEFAULT '[]',
-                created_at TEXT
-            )
-        """)
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS pending_actions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                conversation_id TEXT NOT NULL,
-                original_text TEXT NOT NULL,
-                missing_slot TEXT NOT NULL,
-                question TEXT NOT NULL,
-                candidates TEXT DEFAULT '[]',
-                created_at TEXT,
-                expires_at TEXT,
-                action_type TEXT,
-                payload TEXT
-            )
-        """)
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_pending_conversation "
-            "ON pending_actions(conversation_id)"
+        ensure_schema(
+            self.conn, "agent", AGENT_MIGRATIONS,
+            self._db_path if self._db_path != ":memory:" else None,
         )
-        self._ensure_pending_columns()
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS proposals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                action_type TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                status TEXT NOT NULL,
-                result TEXT,
-                idempotency_key TEXT,
-                created_at TEXT
-            )
-        """)
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_proposals_key "
-            "ON proposals(idempotency_key, created_at)"
-        )
-        # 设备提醒的去重状态：滤芯提醒过几次、摄像头事件看到过哪一条
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS home_alerts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                kind TEXT NOT NULL,
-                entity_id TEXT NOT NULL,
-                last_value TEXT,
-                last_alert_at TEXT,
-                UNIQUE(kind, entity_id)
-            )
-        """)
-
-    def _ensure_pending_columns(self):
-        """兼容旧库：补上 action_type / payload 列。"""
-        columns = {
-            row[1]
-            for row in self.conn.execute("PRAGMA table_info(pending_actions)")
-        }
-        if "action_type" not in columns:
-            self.conn.execute("ALTER TABLE pending_actions ADD COLUMN action_type TEXT")
-        if "payload" not in columns:
-            self.conn.execute("ALTER TABLE pending_actions ADD COLUMN payload TEXT")
 
     # ---------- 实体 ----------
 

@@ -10,9 +10,35 @@ from datetime import datetime
 
 from config import FACTS_DB_PATH
 from agent.synonyms import canonicalize, variants
+from domain.migrate import add_column, ensure_schema
 
 # 查询拆词：空白和常见标点都当分隔符
 _SPLIT_RE = re.compile(r"[\s,，。、;；:：/]+")
+
+# 库结构版本（见 domain/migrate.py）。1 = 原始 facts；2 = 挂实体的 entity_id；
+# 3 = entity_id 索引（必须等第 2 步在老库上补完列才能建）
+FACTS_MIGRATIONS = [
+    [
+        """
+        CREATE TABLE IF NOT EXISTS facts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject TEXT NOT NULL,
+            predicate TEXT NOT NULL,
+            value TEXT NOT NULL,
+            source TEXT,
+            valid_from TEXT,
+            valid_to TEXT,
+            created_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_facts_subject ON facts(subject, predicate)",
+    ],
+    lambda conn: add_column(conn, "facts", "entity_id", "INTEGER"),
+    [
+        "CREATE INDEX IF NOT EXISTS idx_facts_entity "
+        "ON facts(entity_id, predicate)",
+    ],
+]
 
 
 def _escape_like(text):
@@ -94,7 +120,8 @@ class Facts:
             if db_dir:
                 os.makedirs(db_dir, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(db_path or ":memory:", check_same_thread=False)
+        self._db_path = db_path or ":memory:"
+        self.conn = sqlite3.connect(self._db_path, check_same_thread=False)
         # 实体解析由调用方注入（Assistant 用 AgentStore 的 find_any_entity）：
         # 领域层不 import agent，也不去打开另一个库。
         self._entity_lookup = None
@@ -107,30 +134,9 @@ class Facts:
         self._entity_lookup = lookup
 
     def _create_schema(self):
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS facts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                subject TEXT NOT NULL,
-                predicate TEXT NOT NULL,
-                value TEXT NOT NULL,
-                source TEXT,
-                valid_from TEXT,
-                valid_to TEXT,
-                created_at TEXT
-            )
-        """)
-        # D66：事实挂到实体上，查「饮水机」也能找到存在「净水器」名下的事实。
-        # 老库直接补列，不重建表；没匹配到实体的事实 entity_id 留空，文本检索照旧。
-        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(facts)")}
-        if "entity_id" not in columns:
-            self.conn.execute("ALTER TABLE facts ADD COLUMN entity_id INTEGER")
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_facts_subject "
-            "ON facts(subject, predicate)"
-        )
-        self.conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_facts_entity "
-            "ON facts(entity_id, predicate)"
+        ensure_schema(
+            self.conn, "facts", FACTS_MIGRATIONS,
+            self._db_path if self._db_path != ":memory:" else None,
         )
 
     def _close_legacy_duplicates(self):

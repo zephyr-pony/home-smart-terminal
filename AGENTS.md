@@ -463,6 +463,11 @@ pytest tests -q
   `space: Space = Depends(current_space)`，别直接读模块级 `assistant`。
   `/v1`（小智）和后台提醒/蒸馏仍只跑默认空间；`space_id` 不参与鉴权。
 - `Memory` / `Items` / `Tasks` / `Facts` / `AgentStore` 的连接是 `check_same_thread=False`，所有数据库操作必须持有 `RLock`。
+- **改表结构走 `domain/migrate.py`**（2026-11-30）：每个库一个迁移清单、`PRAGMA user_version`
+  记版本，动结构之前用 sqlite 的 `backup()` 在库旁留一份 `*.bak-时间戳`（每库只留最近
+  3 份）。加列用 `add_column()`（老库里可能已有那列，重放安全）；建索引要排在补列之后。
+  新库会把清单从头跑一遍，所以每步都要幂等（`IF NOT EXISTS` / `add_column`）。
+  库比代码新（回滚过版本）时不动它，别猜。
 - 服务端用 `asyncio.to_thread` 跑同步编排；不要在 async handler 里直接做重 IO。
 - 到期状态同步、筛选、标记必须在同一把锁内完成（见 `Items.claim_due_reminders`），避免并发窗口。
 - `memories` 是 `memories_raw` + `memories_fts` 双表；检索依赖“逐字空格化”，换分词方案需要数据迁移。
