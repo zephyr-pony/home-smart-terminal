@@ -279,7 +279,7 @@ class Assistant:
     def process_text(self, text, client_id=None, on_delta=None, device_camera=False,
                      task_id=None, attachment=None, extra_tools=None, speaker=None,
                      allow_subagent=False, device_execute=None,
-                     device_tool_names=None):
+                     device_tool_names=None, item_id=None):
         """处理用户文本，并记一条「这轮有没有开思考」（D63）。
 
         记录只是一次本地追加，不联网、不调模型；写失败也不影响回答。
@@ -302,6 +302,7 @@ class Assistant:
                 speaker=speaker, allow_subagent=allow_subagent,
                 device_execute=device_execute,
                 device_tool_names=device_tool_names,
+                item_id=item_id,
             )
         finally:
             state = getattr(self._turn, "state", None)
@@ -342,7 +343,7 @@ class Assistant:
     def _process_text_inner(self, text, client_id=None, on_delta=None, device_camera=False,
                             task_id=None, attachment=None, extra_tools=None, speaker=None,
                             allow_subagent=False, device_execute=None,
-                            device_tool_names=None):
+                            device_tool_names=None, item_id=None):
         """处理用户文本输入，返回结构化结果 dict。
 
         Args:
@@ -351,6 +352,7 @@ class Assistant:
             attachment: 这一轮网页上传的文件（打印用），只在内存里；不回写会话历史。
             task_id: 用户点开的到期任务（通知/任务卡带过来的）。只作为这一轮的工具
                 上下文，让「完成了 / 延期」指向那一条；不落库、不进历史。
+            item_id: 用户点开的物品到期提醒。同上，让「扔了 / 用完了」指向那一件。
             speaker: 声纹认出来的人（`{"speaker_id", "name"}`）。只在这一轮作为
                 称呼线索，不进历史、不参与鉴权。
             device_execute: 设备工具的执行函数（D96 阶段④），见 `process_text`。
@@ -460,6 +462,7 @@ class Assistant:
                 task_id=task_id, attachment=attachment, extra_tools=extra_tools,
                 speaker=speaker, allow_subagent=allow_subagent,
                 device_execute=device_execute, device_tool_names=device_tool_names,
+                item_id=item_id,
             )
         except ConfirmationRequired as exc:
             self._record_turn(client_id, text, exc.reply)
@@ -483,7 +486,8 @@ class Assistant:
             self._record_turn(client_id, text, answer)
         return reply
 
-    def process_voice(self, stt, audio_path, client_id=None, task_id=None):
+    def process_voice(self, stt, audio_path, client_id=None, task_id=None,
+                      item_id=None):
         """识别音频文件并处理。stt 由调用方传入（模型加载归调用方管）。
 
         Returns:
@@ -493,7 +497,9 @@ class Assistant:
         text = stt.transcribe(audio_path).strip()
         if not text:
             return {"type": "empty", "reply": "", "text": ""}
-        result = self.process_text(text, client_id, task_id=task_id)
+        result = self.process_text(
+            text, client_id, task_id=task_id, item_id=item_id,
+        )
         result["text"] = text
         return result
 
@@ -798,6 +804,43 @@ class Assistant:
             lines.append("这条已经完成了：他说完成时如实说明，不要当成新任务。")
         elif status == "cancelled":
             lines.append("这条已经取消了：他说完成或延期时如实说明，不要恢复它。")
+        return "\n".join(lines)
+
+    def _item_context_note(self, item_id):
+        """把「刚提醒的那件物品」说成一条 system 提示；没有有效 id 就返回空串。
+
+        物品没有「完成/延期」，只有「还在不在」：用户说「扔了 / 喝完了」时默认指
+        这件，`item_delete` 直接用名字（工具只认全名，不认 id）。删除仍走确认——
+        绑错一句也删不掉东西。
+        """
+        if not item_id:
+            return ""
+        try:
+            iid = int(item_id)
+        except (TypeError, ValueError):
+            return ""
+        if iid <= 0:
+            return ""
+        try:
+            item = self.items.get(iid)
+        except Exception:
+            item = None
+        if not item:
+            return (
+                "用户刚收到一条物品到期提醒，但物品 #%d 已经不在清单里了。"
+                "如果他说「扔了 / 用完了」，如实告诉他这件已经不在，不要删别的物品。" % iid
+            )
+        name = item.get("name") or ""
+        expiry = item.get("expiry_date") or ""
+        status = item.get("status") or ""
+        lines = [
+            "用户刚收到一条物品到期提醒（网页点开通知，或设备刚播报完），"
+            "当前物品：#%d「%s」%s，状态 %s。" % (
+                iid, name, ("，到期 " + expiry) if expiry else "", status or "未知",
+            ),
+            "他说「扔了」「喝完了」「不要了」时默认指这件；调用 item_delete 时用"
+            "名字「%s」（工具只认全名），不要先 item_list，也不要挑别的物品。" % name,
+        ]
         return "\n".join(lines)
 
     # ---------- 软提醒注入（D81） ----------
@@ -1112,7 +1155,8 @@ class Assistant:
 
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,
                     task_id=None, attachment=None, extra_tools=None, speaker=None,
-                    allow_subagent=False, device_execute=None, device_tool_names=None):
+                    allow_subagent=False, device_execute=None, device_tool_names=None,
+                    item_id=None):
         """手写 agent loop：LLM 决策 → 执行工具 → 结果回传 → 再决策，最多 N 轮。
 
         client_id 用于取该客户端的最近对话，作为多轮上下文注入 messages。
@@ -1163,6 +1207,10 @@ class Assistant:
         task_note = self._task_context_note(task_id)
         if task_note:
             messages.append({"role": "system", "content": task_note})
+        # 物品到期提醒同理：让「扔了 / 用完了」指向那一件，不用先 item_list。
+        item_note = self._item_context_note(item_id)
+        if item_note:
+            messages.append({"role": "system", "content": item_note})
         # 声纹认出来的人：只用来称呼和个性化，这一轮有效、不进历史。
         # 提醒播完之后用户回的那句也走这里，所以「谁在回答这条提醒」同样有名字。
         speaker_note = self._speaker_note(speaker)

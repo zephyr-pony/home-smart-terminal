@@ -842,6 +842,16 @@ html, body {
             <button id="dialogue-clear" class="small-btn danger" type="button">清空对话记录</button>
           </div>
         </div>
+
+        <div class="section-title">谁的声音</div>
+        <div class="card">
+          <div id="speakers-status" class="muted">正在检查…</div>
+          <div id="speakers-list"></div>
+          <div class="muted">登记：对着设备说「记住我的声音，我叫……」；这里只用来核对和删除，认不出比叫错人好。</div>
+          <div class="row-actions">
+            <button id="speakers-refresh" class="small-btn" type="button">刷新</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -965,6 +975,9 @@ html, body {
   var dialogueRecent = document.getElementById('dialogue-recent');
   var dialogueClear = document.getElementById('dialogue-clear');
   var dialogueRefresh = document.getElementById('dialogue-refresh');
+  var speakersStatus = document.getElementById('speakers-status');
+  var speakersList = document.getElementById('speakers-list');
+  var speakersRefresh = document.getElementById('speakers-refresh');
   var thinkingSummary = document.getElementById('thinking-summary');
   var thinkingList = document.getElementById('thinking-list');
   var printsList = document.getElementById('prints-list');
@@ -1299,7 +1312,7 @@ html, body {
     if (name === 'board') loadBoard(false);
     if (name === 'overview') loadOverview();
     if (name === 'data') loadData(currentDataKind);
-    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); }
+    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); }
   }
 
   // ================= 看板（D82） =================
@@ -2211,6 +2224,45 @@ html, body {
     });
   }
 
+  // ---- 谁的声音（D96 声纹）：只核对和删除，登记在设备上说一句 ----
+  function loadSpeakers() {
+    if (!speakersStatus) return;
+    apiFetch('/api/speakers').then(function(d) {
+      if (d.enabled === false) {
+        speakersStatus.textContent = '声纹未启用（没有模型，或当前不是默认空间）。';
+        if (speakersList) speakersList.innerHTML = '';
+        return;
+      }
+      var rows = d.speakers || [];
+      speakersStatus.textContent = rows.length
+        ? ('已登记 ' + rows.length + ' 个人的声音（阈值 ' + d.threshold + '）。')
+        : '还没有登记任何声音。';
+      if (!speakersList) return;
+      speakersList.innerHTML = rows.map(function(row) {
+        return '<div class="db-line">' + esc(row.name) +
+          '<span class="muted"> · 更新于 ' + esc(fmtDueAt(row.updated_at)) + '</span> ' +
+          '<button class="small-btn danger" data-speaker="' + esc(row.name) +
+          '" type="button">删除</button></div>';
+      }).join('');
+    }).catch(function(err) {
+      speakersStatus.textContent = '读取失败：' + requestErrorText(err);
+    });
+  }
+
+  function deleteSpeaker(btn) {
+    var name = btn.getAttribute('data-speaker');
+    if (!confirm('删掉「' + name + '」的声纹？以后听不出是谁，要重新登记。')) return;
+    btn.disabled = true;
+    apiFetch('/api/speakers/' + encodeURIComponent(name), { method: 'DELETE' })
+      .then(function() {
+        loadSpeakers();
+      })
+      .catch(function(err) {
+        btn.disabled = false;
+        alert('没能删除：' + requestErrorText(err));
+      });
+  }
+
   var CONFIG_FIELDS = [
     ['TTS_VOICE', '语音角色', 'text'],
     ['REMINDER_DAYS', '提前提醒天数', 'number'],
@@ -2339,20 +2391,28 @@ html, body {
   // ---- 点系统通知进来：把通知原文显示在聊天里 ----
   var lastReminderAt = 0;
 
-  // ---- 当前绑定的提醒任务：从通知/卡片点进来后，下一轮对话带上 task_id ----
-  var activeTask = null;
+  // ---- 当前绑定的提醒：从通知/卡片点进来后，下一轮对话带上 task_id / item_id ----
+  var activeTask = null;   // {kind: 'task' | 'item', id, title}
   var activeTaskTimer = null;
   var taskCards = {};
   var TASK_BIND_MS = 10 * 60 * 1000;
 
-  function bindTask(id, title) {
-    var tid = parseInt(id, 10);
-    if (!tid) return;
-    activeTask = { id: tid, title: title || ('任务 #' + tid) };
+  function bindReminder(kind, id, title) {
+    var rid = parseInt(id, 10);
+    if (!rid) return;
+    activeTask = { kind: kind, id: rid, title: title || ('#' + rid) };
     taskChipLabel.textContent = '正在处理：' + activeTask.title;
     taskChip.classList.remove('hidden');
     if (activeTaskTimer) clearTimeout(activeTaskTimer);
     activeTaskTimer = setTimeout(clearTask, TASK_BIND_MS);
+  }
+
+  function bindTask(id, title) {
+    bindReminder('task', id, title || ('任务 #' + id));
+  }
+
+  function bindItem(id, title) {
+    bindReminder('item', id, title || ('物品 #' + id));
   }
 
   function clearTask() {
@@ -2363,11 +2423,23 @@ html, body {
 
   taskChipClose.addEventListener('click', clearTask);
 
-  // 说话/打字把任务处理完之后，卡片和绑定条要跟着更新——不靠猜模型说了什么，
-  // 而是回查一次任务列表，以库里的状态为准（查不到就不动，避免误标）。
+  // 说话/打字把提醒处理完之后，卡片和绑定条要跟着更新——不靠猜模型说了什么，
+  // 而是回查一次列表，以库里的状态为准（查不到就不动，避免误标）。
   function refreshBoundTask() {
     if (!activeTask) return;
     var id = activeTask.id;
+    if (activeTask.kind === 'item') {
+      // 物品没有状态机：清单里没了就是处理掉了（删掉/用完了）
+      apiFetch('/api/items?limit=100').then(function(res) {
+        var rows = (res && res.items) || [];
+        var found = false;
+        for (var i = 0; i < rows.length; i++) {
+          if (rows[i].id === id) { found = true; break; }
+        }
+        if (!found) clearTask();
+      }).catch(function() { /* 查不到就先留着绑定 */ });
+      return;
+    }
     apiFetch('/api/tasks?limit=100').then(function(res) {
       var rows = (res && res.tasks) || [];
       var found = null;
@@ -2397,8 +2469,9 @@ html, body {
       lastReminderAt = payload.at || Date.now();
       switchTab('chat');
       addMsg(payload.body, 'bot', null, { reminder: true });
-      // 点了这条通知，后面一句「完成了 / 延到周五」就指这条任务
+      // 点了这条通知，后面一句「完成了 / 延到周五 / 扔了」就指这条
       if (payload.taskId) bindTask(payload.taskId, payload.taskTitle || payload.body);
+      else if (payload.itemId) bindItem(payload.itemId, payload.itemName || payload.body);
     }).catch(function() { /* 没有存过通知就什么都不做 */ });
   }
 
@@ -2542,6 +2615,15 @@ html, body {
   }
   if (dialogueRefresh) {
     dialogueRefresh.addEventListener('click', loadDialogue);
+  }
+  if (speakersRefresh) {
+    speakersRefresh.addEventListener('click', loadSpeakers);
+  }
+  if (speakersList) {
+    speakersList.addEventListener('click', function(e) {
+      var btn = e.target.closest ? e.target.closest('button[data-speaker]') : null;
+      if (btn) deleteSpeaker(btn);
+    });
   }
   if (profileList) {
     profileList.addEventListener('click', function(e) {
@@ -3170,9 +3252,11 @@ html, body {
   // ---- 通知点进来：显示通知原文 ----
   if (/[?&]reminder=1(&|$)/.test(window.location.search)) {
     var taskParam = /[?&]task=(\d+)/.exec(window.location.search);
+    var itemParam = /[?&]item=(\d+)/.exec(window.location.search);
     showLastReminder(true).then(function() {
-      // IndexedDB 没写成功时，至少用 URL 里的任务 id 把这一轮绑上
+      // IndexedDB 没写成功时，至少用 URL 里的 id 把这一轮绑上
       if (taskParam && !activeTask) bindTask(taskParam[1], '');
+      if (itemParam && !activeTask) bindItem(itemParam[1], '');
       if (window.history && history.replaceState) {
         history.replaceState(null, '', window.location.pathname);
       }
@@ -3186,6 +3270,7 @@ html, body {
       if (event.data && event.data.type === 'open-reminder') {
         showLastReminder(true).then(function() {
           if (event.data.taskId && !activeTask) bindTask(event.data.taskId, '');
+          if (event.data.itemId && !activeTask) bindItem(event.data.itemId, '');
         });
       }
     });
@@ -3218,7 +3303,8 @@ html, body {
       body: JSON.stringify({
         text: t,
         client_id: clientId,
-        task_id: activeTask ? activeTask.id : 0,
+        task_id: activeTask && activeTask.kind === 'task' ? activeTask.id : 0,
+        item_id: activeTask && activeTask.kind === 'item' ? activeTask.id : 0,
         file_id: pendingFile ? pendingFile.file_id : null
       })
     })
@@ -3446,7 +3532,10 @@ html, body {
     var fd = new FormData();
     fd.append('file', blob, 'recording.wav');
     fd.append('client_id', clientId);
-    if (activeTask) fd.append('task_id', String(activeTask.id));
+    if (activeTask) {
+      fd.append(activeTask.kind === 'item' ? 'item_id' : 'task_id',
+                String(activeTask.id));
+    }
 
     fetch('/api/voice', { method: 'POST', headers: authHeaders(), body: fd })
     .then(function(r) {

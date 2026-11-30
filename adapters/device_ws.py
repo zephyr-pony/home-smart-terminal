@@ -269,8 +269,8 @@ class DeviceSession:
         self._mcp_id = 0
         self._mcp_task = None
         self._event_loop = None
-        # 刚播报过的提醒（任务）：下一轮带上 task_id，用户说「完成了」才落对地方
-        self._reminder_task = None
+        # 刚播报过的提醒：下一轮带上 task_id / item_id，「完成了」「扔了」才落对地方
+        self._reminder_ref = None
         self._barge_frames = []
         self._barge_frames_limit = BARGE_IN_FRAMES
         self._barge_task = None
@@ -557,14 +557,16 @@ class DeviceSession:
             "type": "tts", "state": "stop", "session_id": self.session_id,
         })
 
-    async def speak_reminder(self, text, task_id=None, task_title=""):
+    async def speak_reminder(self, text, task_id=None, task_title="",
+                             item_id=None, item_name=""):
         """服务端主动播报一条提醒：打断这一轮，念完回待机（连接不关）。
 
         提醒和「用户问一句」走同一条下行；区别只在于没有 stt、也没进模型。
         念完后清掉音频和收尾状态——播报期间设备上行的都是我们自己的回声。
 
-        `task_id` 是这条提醒对应的任务：记下来，下一轮把它当「刚提醒的那条」交给
-        模型。没有它，用户听完说「完成了」时模型只能先 task_list 或猜一条。
+        `task_id` / `item_id` 是这条提醒对应的那一条：记下来，下一轮把它当
+        「刚提醒的那条」交给模型。没有它，用户听完说「完成了」「扔了」时，
+        模型只能先 task_list / item_list 或猜一条。
         """
         if self._closed:
             # 半开连接：让调用方把它当成「没送出去」，网页/推送还能接住
@@ -587,32 +589,46 @@ class DeviceSession:
             if self._endpointer is not None:
                 self._endpointer.reset()
             self._touch()
-        self._bind_reminder_task(task_id, task_title)
+        self._bind_reminder(task_id, task_title, item_id, item_name)
 
-    def _bind_reminder_task(self, task_id, task_title=""):
-        """记下刚播报的任务；没有 id 就清掉旧的，别让上一条继续占着。"""
-        try:
-            tid = int(task_id or 0)
-        except (TypeError, ValueError):
-            tid = 0
-        if tid <= 0:
-            self._reminder_task = None
+    def _bind_reminder(self, task_id=None, task_title="", item_id=None,
+                      item_name=""):
+        """记下刚播报的是哪一条；没有 id 就清掉旧的，别让上一条继续占着。"""
+        kind, ref_id, label = "", 0, ""
+        for candidate_kind, raw_id, raw_label in (
+            ("task", task_id, task_title),
+            ("item", item_id, item_name),
+        ):
+            try:
+                tid = int(raw_id or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            if tid > 0:
+                kind, ref_id, label = candidate_kind, tid, str(raw_label or "").strip()
+                break
+        if not kind:
+            self._reminder_ref = None
             return
-        self._reminder_task = {
-            "task_id": tid,
-            "task_title": str(task_title or "").strip()[:80],
+        self._reminder_ref = {
+            "kind": kind,
+            "id": ref_id,
+            "label": label[:80],
             "at": time.monotonic(),
         }
 
-    def _reminder_task_id(self):
-        """这一轮该带上的任务 id：过期就丢掉，不猜。"""
-        item = self._reminder_task
-        if not item:
-            return 0
-        if time.monotonic() - item["at"] > REMINDER_BIND_SECONDS:
-            self._reminder_task = None
-            return 0
-        return item["task_id"]
+    def _reminder_ids(self):
+        """这一轮该带上的 (task_id, item_id)：过期就丢掉，不猜。"""
+        refn = self._reminder_ref
+        if not refn:
+            return 0, 0
+        if time.monotonic() - refn["at"] > REMINDER_BIND_SECONDS:
+            self._reminder_ref = None
+            return 0, 0
+        if refn["kind"] == "task":
+            return refn["id"], 0
+        if refn["kind"] == "item":
+            return 0, refn["id"]
+        return 0, 0
 
     async def _go_standby(self):
         """让设备回待机（麦克风关、连接留）。
@@ -939,9 +955,10 @@ class DeviceSession:
                 speaker = None
 
         try:
+            task_id, item_id = self._reminder_ids()
             result = await asyncio.to_thread(
                 self._ask, text, speaker, self._device_tools, self._device_execute,
-                self._reminder_task_id(),
+                task_id, item_id,
             )
         except asyncio.CancelledError:
             raise
@@ -949,9 +966,9 @@ class DeviceSession:
             self.log.warning("设备一轮对话失败：%s", exc)
             result = {"reply": "我这边出了点问题，再说一遍？"}
         result = result or {}
-        # 这条提醒办完/取消了就不必再绑着，免得下一句又被拉回那条任务
-        if result.get("action") in ("complete", "cancel"):
-            self._reminder_task = None
+        # 这条提醒办完/取消/删掉就不必再绑着，免得下一句又被拉回那条
+        if result.get("action") in ("complete", "cancel", "delete"):
+            self._reminder_ref = None
         reply = str(result.get("reply") or "").strip()
         if result.get("type") == "device_call":
             call = result.get("device_call") or {}

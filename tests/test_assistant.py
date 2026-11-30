@@ -746,6 +746,30 @@ def test_device_tool_failure_is_handed_back_instead_of_raising():
     assert "设备没有响应" in tool_messages[0]["content"]
 
 
+def test_item_reminder_note_points_at_that_item():
+    """物品提醒绑定的那一件要写进上下文：「扔了」不用先 item_list。"""
+    llm = ScriptedLLM([_stop_reply("好，我把牛奶记着了。")])
+    assistant = make_assistant(llm)
+    item = assistant.items.add("牛奶", "2026-12-02")
+
+    assistant.process_text("扔了", "device:aa", item_id=item["id"])
+
+    joined = "\n".join(str(m.get("content")) for m in llm.calls[0])
+    assert "当前物品：#%d" % item["id"] in joined
+    assert "item_delete" in joined
+    assert "牛奶" in joined
+
+
+def test_item_reminder_note_when_the_item_is_gone():
+    llm = ScriptedLLM([_stop_reply("这件已经不在清单里了。")])
+    assistant = make_assistant(llm)
+
+    assistant.process_text("扔了", "device:aa", item_id=999)
+
+    joined = "\n".join(str(m.get("content")) for m in llm.calls[0])
+    assert "已经不在清单里" in joined
+
+
 def test_passthrough_tool_without_an_executor_still_goes_to_the_caller():
     """给了执行器但不在设备工具名单里（结束会话、登记声纹）仍交回会话层。"""
     llm = ScriptedLLM([

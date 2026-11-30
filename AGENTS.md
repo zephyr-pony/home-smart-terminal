@@ -585,10 +585,12 @@ pytest tests -q
 - **提醒也走这条连接**：`server.device_sessions` 登记在线会话，`_notify` 先让设备念
   （`DeviceSession.speak_reminder`：打断当前一轮 → 念完 → 下发 `session idle`，不关连接），
   再发网页/推送（D91 的多端同时投递不变，只是「设备」多了自建出口）。
-  **任务提醒顺手绑上 `task_id`**（2026-11-30）：`speak_reminder(text, task_id=…)` 记下
-  「刚播报的是哪条」，下一轮 `ask` 把它当 `process_text(task_id=…)` 传给模型，用户说
-  「完成了 / 挪明天」就直接落到那条；绑定 10 分钟过期（和网页点通知一致），
-  办完/取消后 `action` 一回就解绑。物品提醒没有 `task_id`，会清掉旧绑定。
+  **任务/物品提醒顺手绑上 id**（2026-11-30）：`speak_reminder(text, task_id=…, item_id=…)`
+  记下「刚播报的是哪条」，下一轮 `ask` 把它当 `process_text(task_id=…, item_id=…)`
+  传给模型，用户说「完成了 / 挪明天」「扔了 / 喝完了」就直接落到那条；绑定 10 分钟
+  过期（和网页点通知一致），办完/取消/删掉后 `action` 一回就解绑。没有 id 的播报
+  （门锁这类设备事件）会清掉旧绑定。物品没有任务 id 那种工具参数，`item_delete`
+  只认全名，所以物品提示里给的是名字（删除仍走确认，绑错也删不掉东西）。
   `_has_receivers` / `_scan_once` 都要把它算成「有人在收」，否则提醒会被标成已送达、
   实际谁都没听见。**播报期间的上行一律丢掉**——那时收到的是我们自己的回声；一轮结束
   也要清帧并重置 VAD，否则下一轮会把回声当用户的话（真机上连着答了三遍「。」）。
@@ -619,7 +621,9 @@ pytest tests -q
   `process_text(..., speaker=...)` 注入一句称呼/画像提示（不进会话历史），
   **不参与鉴权、不当事实依据**。登记两条路：设备上说「记住我的声音，我叫爸爸」走
   `speaker_enroll`（用这一轮录音），或 `scripts/enroll_speaker.py --name --wav`
-  预先录。少于 1 秒的音频不登记（算不出稳定声纹）。
+  预先录。少于 1 秒的音频不登记（算不出稳定声纹）。网页「设置 → 谁的声音」能核对
+  和删除（`GET /api/speakers` / `DELETE /api/speakers/{name}`，只服务默认空间）；
+  重录仍要回设备上说一句——不提供「上传一段音频」的口子，少一条能伪造身份的路。
 - **设备工具走 MCP 透传**（D96 ④）：hello 里 `features.mcp` 为真时，会话层用同一条
   WebSocket 的 `type=mcp` 发 `initialize`（带 `capabilities.vision` 指向
   `/xiaozhi/vision/`）和 `tools/list`，把设备的工具给模型（点换下划线）。模型调用时
@@ -675,6 +679,11 @@ pytest tests -q
 - 任务卡延期走 `POST /api/tasks/{id}/postpone`：`days` / `due_at` / `preset`
   （`tomorrow` / `in_3_days` / `next_monday`）。**日期只在服务端算**（`agent/dates.py`），
   前端不拼日期；`Tasks.postpone(due_at=...)` 保留原时刻，别改成零点。
+- **「正在处理」绑定条同时管任务和物品**（2026-11-30）：点通知/提醒卡后带的是
+  任务 `task_id` 或物品 `item_id`（`/api/chat`、`/api/voice` 都收），网页据此把
+  下一轮钉在那条上，10 分钟过期；物品那条查 `/api/items`，清单里没了就自动解绑。
+- 「设置 → 谁的声音」只做核对和删除（`/api/speakers`），登记在设备上说一句；
+  别顺手加「上传音频登记」——那等于多一条能伪造身份的路。
 - 新增列表接口时保持只读；需要写操作就复用现有任务/确认逻辑。
 - 移动端优先，所有操作要能在手机浏览器完成。
 

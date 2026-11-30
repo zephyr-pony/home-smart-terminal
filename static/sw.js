@@ -224,13 +224,14 @@ self.addEventListener('push', function(event) {
     data: {
       url: payload.url || '/',
       taskId: payload.task_id || 0,
+      itemId: payload.item_id || 0,
       kind: payload.kind || ''
     },
     tag: payload.tag || 'xiaoma-reminder',
     renotify: true
   };
   // 正文存一份到 IndexedDB：点通知时页面靠它还原提醒内容，
-  // taskId/kind 用来把下一轮对话绑定到这条任务上
+  // taskId/itemId/kind 用来把下一轮对话绑定到这条提醒上
   event.waitUntil(Promise.all([
     pushDbSet('last', {
       title: title,
@@ -238,6 +239,8 @@ self.addEventListener('push', function(event) {
       tag: options.tag,
       taskId: options.data.taskId,
       taskTitle: payload.task_title || '',
+      itemId: options.data.itemId,
+      itemName: payload.item_name || '',
       kind: options.data.kind,
       at: Date.now()
     }).catch(function() { /* 存不了也能弹通知，只是点开看不到原文 */ }),
@@ -250,17 +253,22 @@ self.addEventListener('notificationclick', function(event) {
   var data = event.notification.data || {};
   var target = data.url || '/';
   var taskId = data.taskId || 0;
+  var itemId = data.itemId || 0;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(list) {
       for (var i = 0; i < list.length; i++) {
         if (list[i].url.indexOf(self.location.origin) === 0) {
-          // 页面已经开着：直接把提醒内容（和任务）交给它渲染，不再新开窗口
-          list[i].postMessage({ type: 'open-reminder', taskId: taskId });
+          // 页面已经开着：直接把提醒内容（和任务/物品）交给它渲染，不再新开窗口
+          list[i].postMessage({
+            type: 'open-reminder', taskId: taskId, itemId: itemId
+          });
           return list[i].focus();
         }
       }
       var sep = target.indexOf('?') === -1 ? '?' : '&';
-      var extra = 'reminder=1' + (taskId ? ('&task=' + encodeURIComponent(taskId)) : '');
+      var extra = 'reminder=1' +
+        (taskId ? ('&task=' + encodeURIComponent(taskId)) : '') +
+        (itemId ? ('&item=' + encodeURIComponent(itemId)) : '');
       return self.clients.openWindow(target + sep + extra);
     })
   );

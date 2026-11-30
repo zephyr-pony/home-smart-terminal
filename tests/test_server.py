@@ -14,6 +14,7 @@ from agent.clarify import Clarifier
 from assistant import Assistant
 from domain.facts import Facts
 from domain.space import DEFAULT_SPACE_ID
+from domain.speakers import Speakers
 from domain.store import AgentStore
 from domain.tasks import Tasks
 from items import Items
@@ -64,7 +65,7 @@ class FakeAssistant:
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
                      task_id=None, attachment=None, extra_tools=None,
-                     allow_subagent=False):
+                     allow_subagent=False, item_id=None):
         self.seen_device_camera = device_camera
         self.seen_extra_tools = extra_tools
         self.seen_attachment = attachment
@@ -716,9 +717,10 @@ class FakeDeviceSession:
         self.spoken = []
         self.bound = []
 
-    async def speak_reminder(self, text, task_id=0, task_title=""):
+    async def speak_reminder(self, text, task_id=0, task_title="",
+                             item_id=0, item_name=""):
         self.spoken.append(text)
-        self.bound.append((task_id, task_title))
+        self.bound.append((task_id, task_title, item_id, item_name))
 
 
 def test_notify_speaks_on_our_own_ws_device(monkeypatch):
@@ -737,7 +739,7 @@ def test_notify_speaks_on_our_own_ws_device(monkeypatch):
 
     asyncio.run(server._notify("牛奶还有两天到期", {"type": "reminder"}))
     assert device.spoken == ["牛奶还有两天到期"]
-    assert device.bound == [(0, "")]
+    assert device.bound == [(0, "", 0, "")]
 
 
 def test_notify_binds_the_task_to_the_device(monkeypatch):
@@ -757,7 +759,80 @@ def test_notify_binds_the_task_to_the_device(monkeypatch):
     task = {"id": 7, "title": "交电费", "due_at": "2026-12-01 15:00"}
     asyncio.run(server._notify("交电费", {"type": "reminder", "task": task}))
 
-    assert device.bound == [(7, "交电费")]
+    assert device.bound == [(7, "交电费", 0, "")]
+
+
+def test_notify_binds_the_item_to_the_device(monkeypatch):
+    """物品提醒带 item_id：设备那边下一句「扔了」才知道是哪一件。"""
+    import asyncio
+
+    device = FakeDeviceSession()
+    monkeypatch.setattr(server, "device_sessions", {device})
+    monkeypatch.setattr(server, "_subscribers", set())
+    monkeypatch.setattr(server, "_device_subscribers", set())
+
+    async def no_push(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(server, "_send_push", no_push)
+
+    item = {"id": 3, "name": "牛奶", "expiry_date": "2026-12-02"}
+    asyncio.run(server._notify("牛奶还有两天到期", {
+        "type": "reminder", "item": item,
+    }))
+
+    assert device.bound == [(0, "", 3, "牛奶")]
+
+
+# ---------- 声纹管理（设置页）----------
+
+class _FakeSpeakerEmbedder:
+    def __init__(self, ready=True):
+        self.ready = ready
+
+    def available(self):
+        return self.ready
+
+
+def _speaker_store():
+    store = Speakers(":memory:")
+    store.enroll("爸爸", [1.0, 0.0])
+    return store
+
+
+def test_speakers_list_and_delete(monkeypatch):
+    store = _speaker_store()
+    monkeypatch.setattr(server, "API_TOKEN", "secret")
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeSpeakerEmbedder())
+    client = TestClient(server.app)
+    auth = {"Authorization": "Bearer secret"}
+
+    body = client.get("/api/speakers", headers=auth).json()
+
+    assert body["enabled"] is True
+    assert body["space_id"] == DEFAULT_SPACE_ID
+    assert [row["name"] for row in body["speakers"]] == ["爸爸"]
+    assert body["threshold"] == server.DEVICE_SPEAKER_THRESHOLD
+
+    removed = client.delete("/api/speakers/%E7%88%B8%E7%88%B8", headers=auth)
+    assert removed.status_code == 200
+    assert store.count() == 0
+
+    again = client.delete("/api/speakers/%E7%88%B8%E7%88%B8", headers=auth)
+    assert again.status_code == 404
+
+
+def test_speakers_list_reports_disabled_without_the_model(monkeypatch):
+    monkeypatch.setattr(server, "API_TOKEN", "secret")
+    monkeypatch.setattr(server, "speakers", _speaker_store())
+    monkeypatch.setattr(server, "speaker_embedder", _FakeSpeakerEmbedder(False))
+    client = TestClient(server.app)
+
+    body = client.get("/api/speakers",
+                      headers={"Authorization": "Bearer secret"}).json()
+
+    assert body["enabled"] is False
 
 
 def test_has_receivers_counts_our_own_ws_device(monkeypatch):
@@ -1154,7 +1229,7 @@ class StreamingAssistant(FakeAssistant):
     """模拟 agent 分两段吐出内容。"""
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None):
+                     task_id=None, extra_tools=None, item_id=None):
         if on_delta is not None:
             on_delta("第一句。")
             on_delta("第二句。")
@@ -1183,7 +1258,7 @@ def test_chat_completions_stream_emits_multiple_chunks(monkeypatch):
 def test_chat_completions_stream_survives_agent_error(monkeypatch):
     class BrokenAssistant(FakeAssistant):
         def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None):
+                     task_id=None, extra_tools=None, item_id=None):
             raise RuntimeError("boom")
 
     monkeypatch.setattr(server, "API_TOKEN", "secret")
@@ -1399,7 +1474,7 @@ class CameraAssistant(FakeAssistant):
     """模拟带摄像头时 agent 的决定：这一轮交给设备拍，不生成回复。"""
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None):
+                     task_id=None, extra_tools=None, item_id=None):
         self.seen_device_camera = device_camera
         return {
             "type": "device_call", "reply": "",
@@ -1497,7 +1572,7 @@ class ExitAssistant(FakeAssistant):
         self.seen_extra_tools = None
 
     def process_text(self, text, client_id, on_delta=None, device_camera=False,
-                     task_id=None, extra_tools=None):
+                     task_id=None, extra_tools=None, item_id=None):
         self.seen_extra_tools = extra_tools
         return {
             "type": "device_call", "reply": "",
@@ -1699,6 +1774,29 @@ def test_chat_passes_bound_task(monkeypatch):
     assert seen["task_id"] == 7
 
 
+def test_chat_passes_bound_item(monkeypatch):
+    """物品提醒点进来同样带 item_id：下一句「扔了」指那一件。"""
+    seen = {}
+
+    class Recording(FakeAssistant):
+        def process_text(self, text, client_id, **kwargs):
+            seen["item_id"] = kwargs.get("item_id")
+            return super().process_text(text, client_id, **kwargs)
+
+    monkeypatch.setattr(server, "API_TOKEN", "secret")
+    monkeypatch.setattr(server, "assistant", Recording())
+    client = TestClient(server.app)
+
+    response = client.post(
+        "/api/chat",
+        headers={"Authorization": "Bearer secret"},
+        json={"text": "扔了", "item_id": 3},
+    )
+
+    assert response.status_code == 200
+    assert seen["item_id"] == 3
+
+
 def test_chat_allows_subagent_voice_does_not(monkeypatch):
     """D89：只有网页文字和 CLI 能开子任务，语音入口不给。"""
     fake = FakeAssistant()
@@ -1724,8 +1822,10 @@ def test_voice_passes_bound_task(monkeypatch, tmp_path):
             return "完成了"
 
     class VoiceAssistant(FakeAssistant):
-        def process_voice(self, stt, audio_path, client_id=None, task_id=None):
+        def process_voice(self, stt, audio_path, client_id=None, task_id=None,
+                          item_id=None):
             seen["task_id"] = task_id
+            seen["item_id"] = item_id
             return {
                 "type": "chat", "reply": "好", "text": "完成了", "memories": [],
                 "used_tools": [], "domain": "chat", "action": "chat",

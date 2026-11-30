@@ -766,6 +766,7 @@ async def _send_push(text, event, title=None):
         "task_id": task.get("id") or 0,
         "task_title": task.get("title") or "",
         "item_id": item.get("id") or 0,
+        "item_name": item.get("name") or "",
     }
 
     async def deliver(subscription):
@@ -823,15 +824,20 @@ async def _notify(text, event):
     """
     print("🔔 提醒：%s" % text, flush=True)
     # 自建设备语音（D96）：设备连着我们的 WS 就直接念，不用再绕小智桥。
-    # 任务提醒顺手把 task_id 交给会话：下一轮「完成了 / 延期」才落对地方。
+    # 任务/物品提醒顺手把 id 交给会话：下一轮「完成了 / 扔了」才落对地方。
     task = event.get("task") or {}
+    item = event.get("item") or {}
     reminder_task_id = task.get("id") or 0
     reminder_task_title = task.get("title") or ""
+    reminder_item_id = item.get("id") or 0
+    reminder_item_name = item.get("name") or ""
     spoke_on_device = False
     for session in list(device_sessions):
         try:
             await session.speak_reminder(
-                text, task_id=reminder_task_id, task_title=reminder_task_title,
+                text,
+                task_id=reminder_task_id, task_title=reminder_task_title,
+                item_id=reminder_item_id, item_name=reminder_item_name,
             )
             spoke_on_device = True
         except Exception as exc:
@@ -1374,8 +1380,9 @@ _DEVICE_SPEAKER_TOOL = {
 class ChatRequest(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     client_id: str = Field(default="", max_length=MAX_CLIENT_ID_CHARS)
-    # 从到期提醒点进来时带上的任务；只影响这一轮，不落库
+    # 从到期提醒点进来时带上的任务/物品；只影响这一轮，不落库
     task_id: Optional[int] = Field(default=None, ge=0)
+    item_id: Optional[int] = Field(default=None, ge=0)
     # 网页里先上传的待打印文件（D61）；只在这一轮生效
     file_id: Optional[str] = Field(default=None, max_length=64)
 
@@ -1460,10 +1467,12 @@ def _slim_memories(memories):
 
 
 def _handle_voice_sync(audio_path: str, client_id: str, task_id=None,
-                       assistant_obj=None) -> dict:
+                       assistant_obj=None, item_id=None) -> dict:
     """同步处理语音文件（在 to_thread 里跑：STT 识别 + 编排）。"""
     assistant_obj = assistant_obj or assistant
-    result = assistant_obj.process_voice(stt, audio_path, client_id, task_id=task_id)
+    result = assistant_obj.process_voice(
+        stt, audio_path, client_id, task_id=task_id, item_id=item_id,
+    )
     return result
 
 
@@ -1900,7 +1909,7 @@ async def device_voice_ws(websocket: WebSocket):
     client_id = "device:%s" % (device_id or "unknown")
 
     def ask(text, speaker=None, device_tools=None, device_execute=None,
-            task_id=None):
+            task_id=None, item_id=None):
         schemas = list(device_tools or [])
         return assistant.process_text(
             text, client_id,
@@ -1909,6 +1918,7 @@ async def device_voice_ws(websocket: WebSocket):
             device_execute=device_execute,
             device_tool_names={t["function"]["name"] for t in schemas},
             task_id=task_id,
+            item_id=item_id,
         )
 
     def identify(frames):
@@ -2310,6 +2320,44 @@ async def api_dialogue_clear(space: Space = Depends(current_space),
         return {"ok": True, "deleted": 0}
     deleted = await asyncio.to_thread(store.clear)
     return {"ok": True, "deleted": deleted}
+
+
+@app.get("/api/speakers")
+async def api_speakers(space: Space = Depends(current_space),
+                       _auth=Depends(require_api_token)):
+    """已登记的声纹（只核对，登记在设备上说一句）。
+
+    声纹只服务默认空间：`/xiaozhi/v1/` 这个设备语音入口本来就只跑默认空间，
+    别的空间以后接自己的设备再按空间存。
+    """
+    if space.id != DEFAULT_SPACE_ID:
+        return {"ok": True, "enabled": False, "space_id": space.id,
+                "threshold": DEVICE_SPEAKER_THRESHOLD, "speakers": []}
+    ready = bool(speaker_embedder is not None and speaker_embedder.available())
+    rows = []
+    if speakers is not None:
+        rows = await asyncio.to_thread(speakers.all)
+    return {
+        "ok": True,
+        "enabled": ready,
+        "space_id": space.id,
+        "threshold": DEVICE_SPEAKER_THRESHOLD,
+        "speakers": rows,
+    }
+
+
+@app.delete("/api/speakers/{name}")
+async def api_speaker_delete(name: str, space: Space = Depends(current_space),
+                             _auth=Depends(require_api_token)):
+    """删掉一个人的声纹：换人、录错了都靠它（重录在设备上说一句）。"""
+    if space.id != DEFAULT_SPACE_ID:
+        raise HTTPException(status_code=400, detail="声纹只服务默认空间")
+    if speakers is None:
+        raise HTTPException(status_code=503, detail="声纹未启用")
+    removed = await asyncio.to_thread(speakers.remove, name)
+    if not removed:
+        raise HTTPException(status_code=404, detail="没有这个人的声纹")
+    return {"ok": True, "removed": True, "name": name}
 
 
 class ProfileDecision(BaseModel):
@@ -2999,7 +3047,7 @@ async def api_chat(req: ChatRequest, space: Space = Depends(current_space),
         # 编排是同步阻塞（memory 检索 + LLM 调用），丢线程池避免卡事件循环
         result = await asyncio.to_thread(
             space.assistant.process_text, req.text, req.client_id,
-            task_id=req.task_id, attachment=attachment,
+            task_id=req.task_id, item_id=req.item_id, attachment=attachment,
             # 网页文字聊天是唯一能和子任务一起「等」的入口（D89）：网页录音和
             # 设备语音都不给，那几十秒里用户听不到任何声音。
             allow_subagent=True,
@@ -3102,6 +3150,7 @@ async def api_print_upload(file: UploadFile = File(...), client_id: str = Form("
 @app.post("/api/voice")
 async def api_voice(file: UploadFile = File(...), client_id: str = Form(""),
                     task_id: Optional[int] = Form(None),
+                    item_id: Optional[int] = Form(None),
                     space: Space = Depends(current_space),
                     _auth=Depends(require_api_token)):
     if stt is None:
@@ -3112,6 +3161,8 @@ async def api_voice(file: UploadFile = File(...), client_id: str = Form(""),
         raise HTTPException(status_code=422, detail="client_id 过长")
     if task_id is not None and task_id < 0:
         raise HTTPException(status_code=422, detail="task_id 无效")
+    if item_id is not None and item_id < 0:
+        raise HTTPException(status_code=422, detail="item_id 无效")
     if not file.filename or not file.filename.lower().endswith(".wav"):
         raise HTTPException(status_code=400, detail="仅支持 WAV 音频")
 
@@ -3122,7 +3173,7 @@ async def api_voice(file: UploadFile = File(...), client_id: str = Form(""),
         async with stt_lock:
             result = await asyncio.to_thread(
                 _handle_voice_sync, tmp_path, client_id, task_id,
-                space.assistant,
+                space.assistant, item_id,
             )
     except HTTPException:
         raise

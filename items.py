@@ -193,6 +193,21 @@ class Items:
     def _row_to_dict(row):
         return {"id": row[0], "name": row[1], "expiry_date": row[2], "status": row[3], "created_at": row[4]}
 
+    def get(self, item_id):
+        """按 id 取一件物品（提醒绑定时用），不存在返回 None。"""
+        try:
+            item_id = int(item_id)
+        except (TypeError, ValueError):
+            return None
+        with self._lock:
+            self._sync_expired_status_locked()
+            row = self.conn.execute(
+                "SELECT id, name, expiry_date, status, created_at FROM items "
+                "WHERE id=?",
+                (item_id,),
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
     def list_all(self, status=None):
         """列出物品。status: active/reminded/expired/None=全部。"""
         with self._lock:
