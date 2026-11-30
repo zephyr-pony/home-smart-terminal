@@ -307,6 +307,33 @@ _device_subscribers = set()
 # 只在事件循环线程里增删（WS handler / 提醒循环都在这个循环里），不用加锁。
 device_sessions = set()
 
+# 设备对外地址（`http://host:port`），来自 OTA 请求的 Host 头。
+# 为什么不在 WS 里现拼：固件的 WebSocket 客户端发的 Host 不带端口
+# （2026-11-30 实测），照它拼拍照地址会落到 80 端口，照片传不上来。
+_device_public_bases = {}
+_DEVICE_BASE_FILE = os.path.join(DATA_DIR, "device_public.json")
+
+
+def _load_device_bases():
+    """重启后设备不一定马上重新 OTA，地址得留在磁盘上，不然拍照又坏。"""
+    try:
+        with open(_DEVICE_BASE_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {str(key): str(value) for key, value in data.items() if value}
+    except Exception:
+        return {}
+
+
+def _save_device_bases():
+    try:
+        with open(_DEVICE_BASE_FILE, "w", encoding="utf-8") as fh:
+            json.dump(_device_public_bases, fh, ensure_ascii=False)
+    except Exception as exc:
+        print("⚠️ 记不下设备对外地址：%s" % exc, flush=True)
+
+
+_device_public_bases = _load_device_bases()
+
 # 因订阅队列满而丢弃的事件次数（丢最旧或补投失败都计入；/api/status 暴露）
 dropped_events = 0
 
@@ -1785,17 +1812,27 @@ def _device_ws_url(host):
     return "ws://%s/xiaozhi/v1/" % host
 
 
-def _device_vision_url(host):
+def _device_key(value):
+    """设备标识归一（OTA 与 WS 两处的头可能大小写不同、可能为空）。"""
+    return str(value or "").strip()[:64] or "-"
+
+
+def _device_vision_url(host, base=""):
     """设备拍完照往哪传：和 websocket 同一个入口，换成 http 的路径。
 
     地址必须在设备能访问到的那一面上，所以跟着它连进来的 Host 走，不读
     SERVER_HOST（容器里那是 0.0.0.0，设备访问不到）。
+
+    `base` 是 OTA 那次请求看到的对外地址（`http://host:port`）。固件的
+    **WebSocket 客户端发来的 Host 头不带端口**（2026-11-30 实测：
+    `Host: 192.168.2.40`），照它拼出来会落到 80 端口，照片永远传不上来。
     """
-    base = DEVICE_WS_URL
-    if base:
-        scheme = "https://" if base.startswith("wss://") else "http://"
-        rest = base.split("://", 1)[1] if "://" in base else base
+    if DEVICE_WS_URL:
+        scheme = "https://" if DEVICE_WS_URL.startswith("wss://") else "http://"
+        rest = DEVICE_WS_URL.split("://", 1)[1] if "://" in DEVICE_WS_URL else DEVICE_WS_URL
         return scheme + rest.split("/", 1)[0] + "/xiaozhi/vision/"
+    if base:
+        return base.rstrip("/") + "/xiaozhi/vision/"
     host = str(host or "").strip()
     if not host:
         return ""
@@ -1859,9 +1896,16 @@ async def device_ota(request: Request):
         version = str(application.get("version") or "")
     version = version or request.headers.get("device-version", "") \
         or request.headers.get("firmware-version", "")
+    host = request.headers.get("host")
+    if host:
+        # OTA 是普通 HTTP 客户端发的，Host 带端口；记下来给拍照回调用
+        _device_public_bases[_device_key(request.headers.get("device-id"))] = (
+            "http://%s" % host
+        )
+        _save_device_bases()
     # 令牌只放进应答体，不写日志（uvicorn 的访问日志只记 URL）
     return ota_payload(
-        _device_ws_url(request.headers.get("host")), DEVICE_TOKEN,
+        _device_ws_url(host), DEVICE_TOKEN,
         device_version=version,
     )
 
@@ -1908,7 +1952,6 @@ async def device_voice_ws(websocket: WebSocket):
         return
     device_id = str(websocket.headers.get("device-id", "") or "")[:64]
     client_id = "device:%s" % (device_id or "unknown")
-
     def ask(text, speaker=None, device_tools=None, device_execute=None,
             task_id=None, item_id=None, on_delta=None):
         schemas = list(device_tools or [])
@@ -1978,7 +2021,12 @@ async def device_voice_ws(websocket: WebSocket):
         identify=identify, enroll=enroll,
         stream_reply=DEVICE_STREAM_REPLY,
         vision={
-            "url": _device_vision_url(websocket.headers.get("host")),
+            # 照片回调地址：优先用 OTA 那次看到的对外地址（Host 带端口），
+            # WS 自己的 Host 头不带端口，见 _device_vision_url 的说明
+            "url": _device_vision_url(
+                websocket.headers.get("host"),
+                _device_public_bases.get(_device_key(device_id), ""),
+            ),
             "token": DEVICE_TOKEN,
         },
     )

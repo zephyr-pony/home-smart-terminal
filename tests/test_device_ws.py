@@ -274,6 +274,29 @@ def test_device_vision_url_follows_the_websocket_entry(monkeypatch):
         "http://192.168.2.40:8208/xiaozhi/vision/"
 
 
+def test_device_vision_url_prefers_the_ota_base(monkeypatch):
+    """固件的 WS Host 头不带端口（真机 2026-11-30：`Host: 192.168.2.40`），
+    照它拼会落到 80 端口、照片传不上来；用 OTA 那次看到的 host:port。"""
+    monkeypatch.setattr(server, "DEVICE_WS_URL", "")
+    assert server._device_vision_url("192.168.2.40", "http://192.168.2.40:8208") == \
+        "http://192.168.2.40:8208/xiaozhi/vision/"
+
+
+def test_ota_remembers_the_public_base(monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setattr(server, "_device_public_bases", {})
+    monkeypatch.setattr(server, "_save_device_bases", lambda: None)
+    client = TestClient(server.app)
+
+    client.post(
+        "/xiaozhi/ota/",
+        headers={"device-id": "aa:bb", "host": "192.168.2.40:8208"},
+        json={},
+    )
+
+    assert server._device_public_bases["aa:bb"] == "http://192.168.2.40:8208"
+
+
 def test_device_tools_are_asked_for_and_run_for_the_model(monkeypatch):
     """设备报 features.mcp：要工具清单，模型调用时由会话层发 tools/call 执行，
     结果回到模型上下文里，让它自己组织回答（不是把设备原文念出来）。"""
