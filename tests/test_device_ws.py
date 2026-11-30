@@ -836,7 +836,7 @@ def test_tts_stop_waits_until_the_audio_is_almost_done():
             yield b"\x09"
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""}, speak_audio=audio,
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None: {"reply": ""}, speak_audio=audio,
     )
     session.session_id = "s"
 
@@ -867,7 +867,7 @@ def test_shouting_stop_during_playback_cuts_the_reply_off():
             await asyncio.sleep(0.01)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""},
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None: {"reply": ""},
         transcribe=lambda frames: "停", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -902,7 +902,7 @@ def test_playback_audio_that_is_not_an_interrupt_keeps_playing():
             await asyncio.sleep(0.005)
 
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""},
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None: {"reply": ""},
         transcribe=lambda frames: "。", speak_audio=audio,
         barge_in=_FakeEndpointer(frames=1),
     )
@@ -937,7 +937,7 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
     """服务端主动播报：没有 stt、不进模型，念完下发 session idle 但不断连接。"""
     websocket = _FakeWebSocket()
     session = device_ws_module.DeviceSession(
-        websocket, lambda text, speaker=None, tools=None, execute=None: {"reply": ""}, client_id="device:aa:bb",
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None: {"reply": ""}, client_id="device:aa:bb",
     )
     session.session_id = "s-reminder"
 
@@ -952,6 +952,65 @@ def test_reminder_is_spoken_then_the_device_goes_back_to_standby():
         "type": "session", "state": "idle", "session_id": "s-reminder",
     }
     assert not [payload for payload in websocket.sent if payload["type"] == "stt"]
+
+
+def test_reminder_binds_the_next_turn_to_that_task():
+    """提醒播完，下一句「完成了」要落到那条任务上，不再先 task_list 或猜。"""
+    websocket = _FakeWebSocket()
+    calls = []
+
+    def ask(text, speaker=None, tools=None, execute=None, task_id=None):
+        calls.append((text, task_id))
+        return {"type": "task", "action": "complete", "reply": "好，这条办完了。"}
+
+    session = device_ws_module.DeviceSession(
+        websocket, ask, client_id="device:aa:bb", stub_text="完成了",
+    )
+    session.session_id = "s-reminder"
+
+    async def main():
+        async def no_speak(text):
+            return None
+
+        async def no_standby():
+            return None
+
+        session._speak = no_speak
+        session._go_standby = no_standby
+        await session.speak_reminder("提醒：交电费。", task_id=7, task_title="交电费")
+        await session._run_turn()
+        if session._idle_task is not None:
+            session._idle_task.cancel()
+
+    asyncio.run(main())
+
+    assert calls == [("完成了", 7)]
+    # 办完就解绑：下一句不该再被拉回这条任务
+    assert session._reminder_task is None
+
+
+def test_stale_reminder_binding_is_dropped():
+    """十分钟都没回，就别拿那条任务去套今天的话。"""
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": ""},
+    )
+    session._bind_reminder_task(7, "交电费")
+    session._reminder_task["at"] -= device_ws_module.REMINDER_BIND_SECONDS + 1
+
+    assert session._reminder_task_id() == 0
+    assert session._reminder_task is None
+
+
+def test_item_reminder_clears_an_old_task_binding():
+    """物品提醒没有 task_id：不能让它顶着上一条任务的绑定。"""
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": ""},
+    )
+    session._bind_reminder_task(7, "交电费")
+
+    session._bind_reminder_task(0)
+
+    assert session._reminder_task_id() == 0
 
 
 def test_question_right_after_the_wake_word_is_still_answered(monkeypatch):

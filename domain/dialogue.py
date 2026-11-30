@@ -40,17 +40,36 @@ class DialogueStore:
                     client_id TEXT DEFAULT '',
                     role TEXT NOT NULL,
                     text TEXT NOT NULL,
-                    at TEXT NOT NULL
+                    at TEXT NOT NULL,
+                    speaker TEXT DEFAULT ''
                 )
             """)
             self.conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_turns_at ON turns (at)"
             )
+            self._add_speaker_column()
         # 启动时先清一次：服务停了一周再开，不该把过期原文留着
         self.purge()
 
-    def add(self, client_id, role, text, at=None):
-        """记一句；返回是否真的写入（关掉、空文本、坏角色都返回 False）。"""
+    def _add_speaker_column(self):
+        """老库补 `speaker` 列（D84 的「按人分」）：已经有就不动。
+
+        不改历史行：老数据本来就没记是谁说的，编一个默认名字比空着更糟。
+        """
+        columns = {
+            row[1] for row in self.conn.execute("PRAGMA table_info(turns)")
+        }
+        if "speaker" not in columns:
+            self.conn.execute(
+                "ALTER TABLE turns ADD COLUMN speaker TEXT DEFAULT ''"
+            )
+
+    def add(self, client_id, role, text, at=None, speaker=""):
+        """记一句；返回是否真的写入（关掉、空文本、坏角色都返回 False）。
+
+        `speaker` 是声纹认出来的人（没认出来就是空串）；只用来分辨谁说的，
+        不参与鉴权，也不影响多轮上下文（那按 client_id 走）。
+        """
         if self.conn is None:
             return False
         role = str(role or "").strip()
@@ -60,8 +79,10 @@ class DialogueStore:
         at = at or datetime.now().isoformat()
         with self._lock:
             self.conn.execute(
-                "INSERT INTO turns (client_id, role, text, at) VALUES (?, ?, ?, ?)",
-                (str(client_id or "")[:128], role, text[:2000], at),
+                "INSERT INTO turns (client_id, role, text, at, speaker)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (str(client_id or "")[:128], role, text[:2000], at,
+                 str(speaker or "").strip()[:32]),
             )
             self.conn.commit()
         return True
@@ -72,7 +93,7 @@ class DialogueStore:
             return []
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, client_id, role, text, at FROM turns "
+                "SELECT id, client_id, role, text, at, speaker FROM turns "
                 "WHERE at >= ? ORDER BY id ASC LIMIT ?",
                 (since_iso, int(limit)),
             ).fetchall()
@@ -82,7 +103,7 @@ class DialogueStore:
         """最近几条，按时间倒序（网页上「存了什么」用）。"""
         if self.conn is None:
             return []
-        sql = "SELECT id, client_id, role, text, at FROM turns"
+        sql = "SELECT id, client_id, role, text, at, speaker FROM turns"
         params = []
         if client_id:
             sql += " WHERE client_id=?"
@@ -133,6 +154,7 @@ class DialogueStore:
             "role": row[2],
             "text": row[3],
             "at": row[4],
+            "speaker": row[5] if len(row) > 5 else "",
         }
 
     def close(self):

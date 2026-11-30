@@ -822,11 +822,17 @@ async def _notify(text, event):
     多端只改变「发给几个出口」，不会变成每轮都弹。
     """
     print("🔔 提醒：%s" % text, flush=True)
-    # 自建设备语音（D96）：设备连着我们的 WS 就直接念，不用再绕小智桥
+    # 自建设备语音（D96）：设备连着我们的 WS 就直接念，不用再绕小智桥。
+    # 任务提醒顺手把 task_id 交给会话：下一轮「完成了 / 延期」才落对地方。
+    task = event.get("task") or {}
+    reminder_task_id = task.get("id") or 0
+    reminder_task_title = task.get("title") or ""
     spoke_on_device = False
     for session in list(device_sessions):
         try:
-            await session.speak_reminder(text)
+            await session.speak_reminder(
+                text, task_id=reminder_task_id, task_title=reminder_task_title,
+            )
             spoke_on_device = True
         except Exception as exc:
             print("⚠️ 设备播报失败（%s）：%s" % (session.session_id[:8], exc), flush=True)
@@ -1893,7 +1899,8 @@ async def device_voice_ws(websocket: WebSocket):
     device_id = str(websocket.headers.get("device-id", "") or "")[:64]
     client_id = "device:%s" % (device_id or "unknown")
 
-    def ask(text, speaker=None, device_tools=None, device_execute=None):
+    def ask(text, speaker=None, device_tools=None, device_execute=None,
+            task_id=None):
         schemas = list(device_tools or [])
         return assistant.process_text(
             text, client_id,
@@ -1901,6 +1908,7 @@ async def device_voice_ws(websocket: WebSocket):
             speaker=speaker,
             device_execute=device_execute,
             device_tool_names={t["function"]["name"] for t in schemas},
+            task_id=task_id,
         )
 
     def identify(frames):

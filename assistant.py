@@ -311,14 +311,16 @@ class Assistant:
                 text, client_id, state.get("thinking"), state.get("why"),
                 state.get("tools"), time.time() - started, result,
             )
-        self._record_dialogue(text, client_id, result)
+        self._record_dialogue(text, client_id, result, speaker=speaker)
         return result
 
-    def _record_dialogue(self, text, client_id, result):
+    def _record_dialogue(self, text, client_id, result, speaker=None):
         """记下这一轮的原话和回复（D84）。写失败不影响回答。
 
         只在编排层记一次：网页、CLI、`/v1`、MCP 最后都走 process_text，
         各入口各写一遍必然漏掉某个（小智那条链路最容易漏）。
+        `speaker` 是声纹认出来的人：记下来，夜里提炼才能按人分画像
+        （网页不知道是谁说的，只能挂家庭级「用户」）。
         """
         store = getattr(self, "dialogue", None)
         if store is None or not getattr(store, "enabled", False):
@@ -326,11 +328,14 @@ class Assistant:
         text = (text or "").strip()
         if not text:
             return
+        name = ""
+        if isinstance(speaker, dict):
+            name = str(speaker.get("name") or "").strip()[:32]
         try:
-            store.add(client_id or "cli", "user", text)
+            store.add(client_id or "cli", "user", text, speaker=name)
             reply = (result or {}).get("reply") or ""
             if reply:
-                store.add(client_id or "cli", "assistant", reply)
+                store.add(client_id or "cli", "assistant", reply, speaker=name)
         except Exception as exc:  # 记录是旁路，不能拖垮回答
             print("⚠️ 对话记录写入失败：%s" % exc)
 
@@ -772,7 +777,7 @@ class Assistant:
         if not task:
             # 旧通知点进来时任务可能已经被处理/删除：如实说，不要改别的任务
             return (
-                "用户是从一条提醒点进来的，但任务 #%d 已经不存在了。"
+                "用户刚收到一条提醒，但任务 #%d 已经不存在了。"
                 "如果他说完成、延期或取消「这条」，先如实告诉他这条提醒已经不在，"
                 "不要改别的任务。" % tid
             )
@@ -781,7 +786,8 @@ class Assistant:
         due = task.get("due_at") or ""
         status = task.get("status") or ""
         lines = [
-            "用户是从提醒点进来的，当前任务：#%d「%s」%s，状态 %s。" % (
+            "用户刚收到一条提醒（网页点开通知，或设备刚播报完），当前任务：#%d「%s」%s，"
+            "状态 %s。" % (
                 tid, title, ("，到期 " + due) if due else "", status or "未知",
             ),
             "他说「完成了」「延期」「不用提醒了」时默认指这条；调用 task_complete / "

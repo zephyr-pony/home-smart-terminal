@@ -27,6 +27,12 @@ def _turns(store, lines, days=0):
         store.add("web:1", "user", text, at=at)
 
 
+def _speaker_turns(store, speaker, lines, days=0):
+    at = (datetime.now() - timedelta(days=days)).isoformat()
+    for text in lines:
+        store.add("device:aa", "user", text, at=at, speaker=speaker)
+
+
 def make_miner(payload, lines=None):
     dialogue = DialogueStore(":memory:", enabled=True)
     _turns(dialogue, lines or [
@@ -108,6 +114,60 @@ def test_skips_when_too_few_turns():
     assert result["turns"] == 1
     assert result["candidates"] == 0
     assert llm.calls == []          # 不值得为两句话花一次模型调用
+
+
+def _named_miner(payload, speaker, lines):
+    dialogue = DialogueStore(":memory:", enabled=True)
+    _speaker_turns(dialogue, speaker, lines)
+    store = AgentStore(":memory:")
+    proposals = SimpleProposals(store, Facts(":memory:"))
+    return ProfileMiner(dialogue, proposals, FakeLLM(payload)), store
+
+
+def test_named_speaker_candidates_go_under_that_person():
+    """声纹认出是谁，画像就挂 `用户/<名字>`，不再混成家庭级。"""
+    miner, store = _named_miner(
+        [{"predicate": "口味", "value": "不吃辣", "evidence": "我不吃辣"}],
+        "爸爸", ["我不吃辣", "别放辣椒", "我做菜都不放辣"],
+    )
+
+    result = miner.run()
+
+    assert result["people"] == 1
+    assert result["candidates"] == 1
+    payload = store.list_proposals(10)[0]["payload"]
+    assert payload["subject"] == "用户/爸爸"
+
+
+def test_evidence_cannot_come_from_someone_else():
+    """分组还挡住「把别人的话记成这个人的偏好」：证据只在他自己的原话里找。"""
+    dialogue = DialogueStore(":memory:", enabled=True)
+    _speaker_turns(dialogue, "妈妈", ["我不吃辣", "别放辣椒", "我一点辣都不碰"])
+    _speaker_turns(dialogue, "爸爸", ["今天好冷", "把空调调到 24 度", "我怕冷"])
+    store = AgentStore(":memory:")
+    miner = ProfileMiner(
+        dialogue, SimpleProposals(store, Facts(":memory:")),
+        FakeLLM([{"predicate": "口味", "value": "不吃辣", "evidence": "我不吃辣"}]),
+    )
+
+    result = miner.run()
+
+    # 妈妈那组证据对得上 → 记一条；爸爸那组同样的话对不上 → 丢掉
+    assert result["candidates"] == 1
+    assert result["skipped"] == 1
+    payloads = [row["payload"] for row in store.list_proposals(10)]
+    assert [item["subject"] for item in payloads] == ["用户/妈妈"]
+
+
+def test_anonymous_turns_still_use_the_family_subject():
+    """没认出是谁（网页/CLI）仍挂家庭级「用户」，行为不变。"""
+    miner, store, _facts = make_miner([
+        {"predicate": "口味", "value": "不吃辣", "evidence": "我不吃辣"},
+    ])
+
+    miner.run()
+
+    assert store.list_proposals(10)[0]["payload"]["subject"] == "用户"
 
 
 def test_skips_already_known_fact():

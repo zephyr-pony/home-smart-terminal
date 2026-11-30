@@ -1763,8 +1763,13 @@ html, body {
       }
       profileBlock.classList.remove('hidden');
       profileList.innerHTML = items.map(function(item) {
+        var subject = String(item.subject || '');
+        // 按人提炼的挂「用户/名字」：卡片上说清是谁的习惯，别让人以为是全家都这样
+        var whose = subject.indexOf('用户/') === 0
+          ? (esc(subject.slice(3)) + ' · ')
+          : '';
         return '<div class="list-row">' +
-          '<b>' + esc(item.predicate) + '</b>：' + esc(item.value) +
+          '<b>' + whose + esc(item.predicate) + '</b>：' + esc(item.value) +
           (item.evidence ? '<div class="meta">原话：' + esc(item.evidence) + '</div>' : '') +
           '<div class="row-actions">' +
             '<button class="small-btn" data-profile="' + esc(item.id) +
@@ -2195,8 +2200,11 @@ html, body {
       dialogueRecent.innerHTML = turns.map(function(turn) {
         var text = String(turn.text || '');
         if (text.length > 40) text = text.slice(0, 40) + '…';
+        var who = turn.role === 'user'
+          ? (turn.speaker || '你')
+          : '小马';
         return '<div class="db-line">' + esc(fmtDueAt(turn.at)) + ' · ' +
-          (turn.role === 'user' ? '你' : '小马') + '：' + esc(text) + '</div>';
+          esc(who) + '：' + esc(text) + '</div>';
       }).join('');
     }).catch(function(err) {
       dialogueStatus.textContent = '读取失败：' + requestErrorText(err);

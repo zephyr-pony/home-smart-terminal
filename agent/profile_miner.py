@@ -10,11 +10,17 @@
 
 防编造：模型给的 evidence 必须是某条用户原话里的子串，对不上就整条丢掉——
 和记忆摘要 `summary_grounded` 是同一个思路（宁可少记，不许编）。
+
+按人分（2026-11-30）：声纹认出来的人随对话记录落 `speaker`。提炼时**按人分组**，
+每个人的候选挂 `用户/<名字>` 下；没认出是谁的话仍挂家庭级 `用户`。分组还顺带
+挡住了「把 A 的话记成 B 的偏好」：证据只在那个人自己的原话里找。
 """
 import json
 import logging
 import re
 from datetime import datetime, timedelta
+
+from domain.facts import profile_subject
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +30,8 @@ MAX_VALUE_CHARS = 60
 MAX_EVIDENCE_CHARS = 40
 MIN_USER_TURNS = 3
 MAX_TRANSCRIPT_CHARS = 6000
+# 一晚最多给几个人各跑一次提炼：家里一般两三个人，多出来的按说话多少排
+MAX_SPEAKER_RUNS = 4
 
 _STRIP_RE = re.compile(r"[\s\W_]+", re.UNICODE)
 
@@ -56,58 +64,80 @@ class ProfileMiner:
 
         Returns:
             dict: {"turns": 用户说了几句, "candidates": 记下几条候选,
-                   "skipped": 重复/没证据丢掉几条}
+                   "skipped": 重复/没证据丢掉几条, "people": 按人跑了几组}
         """
         now = now or datetime.now()
         since = (now - timedelta(hours=hours)).isoformat()
         turns = self.dialogue.since(since, limit=400)
         users = [t for t in turns if t.get("role") == "user"]
+        result = {"turns": len(users), "candidates": 0, "skipped": 0, "people": 0}
         if len(users) < MIN_USER_TURNS:
-            # 一天没几句话就别花一次模型调用，也没法判断「重复」
-            return {"turns": len(users), "candidates": 0, "skipped": 0}
+            # 一天没几句话就别花模型调用，也没法判断「重复」
+            return result
 
-        try:
-            candidates = self._extract(turns)
-        except Exception as exc:
-            logger.warning("画像提炼失败：%s", exc)
-            return {"turns": len(users), "candidates": 0, "skipped": 0}
+        groups = self._groups(users)
+        for name, group in groups[:MAX_SPEAKER_RUNS]:
+            if len(group) < MIN_USER_TURNS:
+                continue
+            subject = profile_subject(name) if name else self.subject
+            texts = [_flat(turn.get("text")) for turn in group]
+            try:
+                candidates = self._extract(group, name)
+            except Exception as exc:
+                logger.warning("画像提炼失败（%s）：%s", name or "家庭", exc)
+                continue
+            result["people"] += 1
+            for item in candidates:
+                payload = self._clean(item, texts, subject)
+                if payload is None:
+                    result["skipped"] += 1
+                    continue
+                if self._already_known(payload):
+                    result["skipped"] += 1
+                    continue
+                key = "%s|%s|%s" % (
+                    payload["subject"], payload["predicate"], payload["value"],
+                )
+                if self._already_proposed(key):
+                    result["skipped"] += 1
+                    continue
+                self.proposals.record_profile_proposal(payload, note="来自对话提炼")
+                result["candidates"] += 1
+                if result["candidates"] >= self.max_candidates:
+                    return result
+        return result
 
-        texts = [_flat(turn.get("text")) for turn in users]
-        recorded = 0
-        skipped = 0
-        for item in candidates:
-            payload = self._clean(item, texts)
-            if payload is None:
-                skipped += 1
-                continue
-            if self._already_known(payload):
-                skipped += 1
-                continue
-            key = "%s|%s|%s" % (
-                payload["subject"], payload["predicate"], payload["value"],
-            )
-            if self._already_proposed(key):
-                skipped += 1
-                continue
-            self.proposals.record_profile_proposal(payload, note="来自对话提炼")
-            recorded += 1
-            if recorded >= self.max_candidates:
-                break
-        return {"turns": len(users), "candidates": recorded, "skipped": skipped}
+    @staticmethod
+    def _groups(users):
+        """按说话人分组：有名字的按说话多少排前面，没认出来的算家庭级一组。"""
+        groups = {}
+        for turn in users:
+            name = str(turn.get("speaker") or "").strip()
+            groups.setdefault(name, []).append(turn)
+        named = sorted(
+            ((name, group) for name, group in groups.items() if name),
+            key=lambda item: (-len(item[1]), item[0]),
+        )
+        anonymous = groups.get("")
+        return named + ([("", anonymous)] if anonymous else [])
 
-    def _extract(self, turns):
-        """一次模型调用：把对话变成候选 JSON。"""
+    def _extract(self, turns, name=""):
+        """一次模型调用：把这个人（或家庭级）的话变成候选 JSON。"""
         lines = []
         budget = MAX_TRANSCRIPT_CHARS
         for turn in turns:
-            who = "用户" if turn.get("role") == "user" else "小马"
-            line = "%s：%s" % (who, _clip(turn.get("text"), 120))
+            line = "用户：%s" % _clip(turn.get("text"), 120)
             if budget - len(line) <= 0:
                 break
             budget -= len(line)
             lines.append(line)
+        if name:
+            intro = "下面是「%s」最近说过的话（用户 = %s）。只提炼这个人的稳定偏好，" \
+                    "不要把别人的话算进来。" % (name, name)
+        else:
+            intro = "下面是这个家庭最近一天里、还没认出是谁说的话（用户 = 家里人）。"
         prompt = (
-            "下面是这个家庭最近一天的对话（用户 = 家里的人，小马 = 助手）。\n\n"
+            "%s\n\n"
             "%s\n\n"
             "找出「关于用户本人」的稳定偏好或习惯，供以后聊天时参考。规则：\n"
             "1. 用户明确说过的偏好可以直接算，例如「我不吃辣」「我怕冷」「叫我老王」。\n"
@@ -121,7 +151,7 @@ class ProfileMiner:
             '"evidence": "今天好冷啊，帮我调到 24 度"}]\n'
             "predicate 是短属性名（不超过%d字），value 是一句结论（不超过%d字）。"
         ) % (
-            "\n".join(lines), MAX_EVIDENCE_CHARS, self.max_candidates,
+            intro, "\n".join(lines), MAX_EVIDENCE_CHARS, self.max_candidates,
             MAX_PREDICATE_CHARS, MAX_VALUE_CHARS,
         )
         data = self.llm.chat(
@@ -135,7 +165,7 @@ class ProfileMiner:
         content = data["choices"][0]["message"].get("content") or ""
         return _parse_json_list(content)
 
-    def _clean(self, item, texts):
+    def _clean(self, item, texts, subject):
         """校验一条候选：字段长度、证据必须能在原话里找到。"""
         if not isinstance(item, dict):
             return None
@@ -150,7 +180,7 @@ class ProfileMiner:
         if not flat_evidence or not any(flat_evidence in text for text in texts):
             return None
         return {
-            "subject": self.subject,
+            "subject": subject,
             "predicate": predicate,
             "value": value,
             "evidence": evidence,

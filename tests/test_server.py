@@ -714,9 +714,11 @@ class FakeDeviceSession:
     def __init__(self, session_id="dev1"):
         self.session_id = session_id
         self.spoken = []
+        self.bound = []
 
-    async def speak_reminder(self, text):
+    async def speak_reminder(self, text, task_id=0, task_title=""):
         self.spoken.append(text)
+        self.bound.append((task_id, task_title))
 
 
 def test_notify_speaks_on_our_own_ws_device(monkeypatch):
@@ -735,6 +737,27 @@ def test_notify_speaks_on_our_own_ws_device(monkeypatch):
 
     asyncio.run(server._notify("牛奶还有两天到期", {"type": "reminder"}))
     assert device.spoken == ["牛奶还有两天到期"]
+    assert device.bound == [(0, "")]
+
+
+def test_notify_binds_the_task_to_the_device(monkeypatch):
+    """任务提醒要带上 task_id：设备那边下一句「完成了」才知道是哪条。"""
+    import asyncio
+
+    device = FakeDeviceSession()
+    monkeypatch.setattr(server, "device_sessions", {device})
+    monkeypatch.setattr(server, "_subscribers", set())
+    monkeypatch.setattr(server, "_device_subscribers", set())
+
+    async def no_push(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(server, "_send_push", no_push)
+
+    task = {"id": 7, "title": "交电费", "due_at": "2026-12-01 15:00"}
+    asyncio.run(server._notify("交电费", {"type": "reminder", "task": task}))
+
+    assert device.bound == [(7, "交电费")]
 
 
 def test_has_receivers_counts_our_own_ws_device(monkeypatch):

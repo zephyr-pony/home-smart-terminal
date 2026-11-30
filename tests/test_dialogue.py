@@ -1,5 +1,6 @@
 """对话记录（D84）：只留最近几天，给跨天上下文和夜间画像提炼当原料。"""
 import os
+import sqlite3
 from datetime import datetime, timedelta
 
 from agent.clarify import Clarifier
@@ -86,3 +87,56 @@ def test_assistant_records_both_sides_of_a_turn():
     assert rows[1]["text"] == "今天好冷"
     assert rows[0]["text"] == "好的"
     assert rows[0]["client_id"] == "web:1"
+
+
+def test_speaker_is_recorded_with_the_turn():
+    """声纹认出来的人跟着原文一起记：夜里提炼才能按人分（D84 的下一步）。"""
+    dialogue = DialogueStore(":memory:", enabled=True)
+    assistant = Assistant(
+        memory=Memory(":memory:"),
+        llm=FakeLLM(),
+        items=Items(":memory:"),
+        clarifier=Clarifier(store=AgentStore(":memory:"), items=Items(":memory:")),
+        tasks=Tasks(":memory:"),
+        facts=Facts(":memory:"),
+        dialogue=dialogue,
+    )
+
+    assistant.process_text(
+        "我不吃辣", "device:aa", speaker={"speaker_id": "爸爸", "name": "爸爸"},
+    )
+
+    rows = dialogue.recent(10)
+    assert {row["role"]: row["speaker"] for row in rows} == {
+        "user": "爸爸", "assistant": "爸爸",
+    }
+
+
+def test_store_adds_speaker_column_to_an_old_database(tmp_path):
+    """老库没有 speaker 列：打开时补上，历史行留空，不编一个名字。"""
+    path = str(tmp_path / "dialogue.db")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " client_id TEXT DEFAULT '', role TEXT NOT NULL,"
+        " text TEXT NOT NULL, at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO turns (client_id, role, text, at) VALUES ('web:1', 'user', '老的一句', ?)",
+        (datetime.now().isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+
+    store = DialogueStore(path, enabled=True)
+
+    rows = store.recent(10)
+    assert rows[0]["speaker"] == ""
+    assert store.add("device:aa", "user", "新的一句", speaker="妈妈") is True
+    assert store.recent(1)[0]["speaker"] == "妈妈"
+
+
+def test_long_speaker_name_is_trimmed():
+    store = DialogueStore(":memory:", enabled=True)
+    store.add("device:aa", "user", "一句", speaker="名" * 100)
+    assert len(store.recent(1)[0]["speaker"]) == 32
