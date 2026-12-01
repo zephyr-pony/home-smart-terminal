@@ -46,7 +46,10 @@
 | `agent/entities.py` | 实体管理：新增、改名、别名、列表 |
 | `agent/synonyms.py` | 检索同义词：户号/账号、燃气/煤气等归一，只影响查询 |
 | `agent/legacy.py` | 旧数据迁移：记忆分类、日期解析、迁移计划 |
-| `server.py` | FastAPI 服务端：REST + SSE、后台到期提醒/记忆蒸馏/画像提炼、静态页面 |
+| `server.py` | FastAPI 服务端：启动/依赖/提醒循环/设备语音/MCP，路由组在 `api/` |
+| `api/views.py` | 只读看板与统计路由：`/api/status` `/stats` `/board` `/weather` `/display` `/thinking` `/usage` `/prints` `/printer` `/dialogue` `/speakers` `/devices` `/profile` `/spaces` |
+| `api/data.py` | 列表与写入路由：记忆/物品/任务/事实/实体的查询、删除、任务完成/取消/改期 |
+| `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
 | `tools.py` | OpenAI function calling 工具注册表（schema + execute） |
 | `llm.py` | OpenAI 兼容 `/chat/completions` 客户端（带 tools） |
@@ -529,6 +532,26 @@ pytest tests -q
   没填就是 `cost=null`（不是 0——「不知道花了多少」和「花了 0 元」不是一回事），前端只说 token；
   网关没返回 usage 的调用记 `no_usage`，汇总里单列，别把 0 混进平均值。
   和思考日志一样是观测数据，不进备份的核心资产，`USAGE_LOG_ENABLED=0` 关掉。
+
+### 路由拆分（`api/`，2026-12-01）
+
+`server.py` 从 3421 行降到 2711 行，先搬最独立的三组路由（`api/views.py` 只读看板统计、
+`api/data.py` 列表与增删改、`api/settings.py` 配置与推送）。规则只有三条：
+
+- **每组导出 `build(srv)`，`srv` 是 server 模块对象**。不要写 `import server`：
+  `python server.py` 启动时模块名是 `__main__`，`import server` 会再加载一份，状态就分裂了。
+- 组内读状态一律 `srv.assistant` / `srv.push_store` / `srv._stats_sync` 这种**引用读**，
+  不能 `from server import assistant`（那是导入时的快照）。这样测试里
+  `monkeypatch.setattr(server, "assistant", FakeAssistant())` 才照常生效。
+- helper（`_stats_sync` / `_board_sync` / `_page` / `_coerce_config_value`…）留在 `server.py`，
+  新路由按需要 `srv.` 取；新增的 API 路由优先加到这三个模块，别再往 `server.py` 里堆。
+  新增模块要在 `server.py` 里 `app.include_router(<模块>.build(_server_module))`，
+  位置决定路由注册顺序（路径有重叠时先注册的赢）。
+
+还没搬的：`/api/chat` `/api/ask` `/v1/chat/completions` `/api/voice` `/api/asr` `/api/tts`
+`/api/events` `/api/print/files`、设备 WS/OTA/视觉、MCP 接入点、静态页。这几块和
+`lifespan` 里的循环、`_synthesize` / `_handle_voice_sync` 这类 helper 缠在一起，
+要搬先补测试（tests 里直接 patch `server._device_speak_audio` / `server._new_endpointer`）。
 
 ### 提醒与 SSE
 

@@ -3011,3 +3011,36 @@ README 另补四条已完成（设备语音自建、多端投递、整链软测�
   没单价不编钱、坏行容错、接口鉴权、概览版面），`test_llm.py` 三条（非流式记、
   流式用量块、无 usage 标记）；`conftest.py` 默认关掉用量记录，测试不往仓库 `data/` 写。
 - 本机实测一次「今天几号」：prompt 6733 / 输出 23 / 2.66s，按示例单价算 0.0068 元。
+
+## 七十、2026-12-01：server.py 拆路由（3421 → 2711 行）
+
+`server.py` 一直是每次改都要先找位置的地方。按 §10.1 的排法，先拆最独立的三组路由，
+不动任何逻辑：
+
+- `api/views.py`：看板/统计那一片（status / stats / board / weather / display / thinking /
+  usage / prints / printer / dialogue / speakers / devices / profile / spaces）；
+- `api/data.py`：列表与增删改（记忆 / 物品 / 任务 / 事实 / 实体 + 任务完成、取消、改期）；
+- `api/settings.py`：系统配置与 Web Push（`/api/config`、`/api/push/*`）。
+
+**为什么是 `build(srv)` 而不是 `import server`**：`python server.py` 启动时模块名是
+`__main__`，`import server` 会再加载一份，路由读到的就是另一份空的 assistant——
+服务能起，所有接口都空着，而且只在「用 python server.py 跑」时才复现。所以每组导出
+`build(srv)`，由 server.py 把 `sys.modules[__name__]` 传进去；组内读状态一律 `srv.X`。
+顺带的好处：tests 里 `monkeypatch.setattr(server, "assistant", ...)` 天然生效，
+不用给路由再加一层依赖注入。helper（`_stats_sync` / `_board_sync` / `_page` /
+`_coerce_config_value`…）留在 server.py，路由按需 `srv.` 取。
+
+做法上没手工抄：按函数名用 ast 取出整块原文，symtable 判出哪些名字是全局引用，
+只给这些名字插 `srv.` 前缀（注释、docstring、格式原样保留），再整体缩进进 `build()`。
+`api/data.py` 少了一个名字把我提醒了一次——`from agent import usage as usage_log` 是带别名的，
+生成器按别名抄成了不存在的 `usage_log`，import 直接炸，测试当场拦下。
+
+验证：1057 条 pytest 全过；新增 `tests/test_api_routes.py` 四条守卫（路由模块不许
+`import server`、`build` 返回带路由的 APIRouter、路径都注册上了、patch `server.assistant`
+之后 `/api/printer` 看得到）；另外用 `python server.py` 真起一遍，逐个打了 22 个拆出去的
+接口（全部 200，`/api/display` 403 是因为没带待机屏令牌，符合预期）。
+
+还没搬的：`/api/chat` `/api/ask` `/v1/chat/completions` `/api/voice` `/api/asr` `/api/tts`
+`/api/events` `/api/print/files`、设备 WS/OTA/视觉、MCP 接入点、静态页——它们和
+`lifespan` 的循环、`_synthesize` / `_handle_voice_sync` 缠在一起，搬之前要先把那几条
+链路的测试补齐（tests 现在直接 patch `server._device_speak_audio` / `server._new_endpointer`）。

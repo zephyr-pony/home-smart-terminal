@@ -448,7 +448,9 @@ Home Assistant 接入、**设备语音自建（D96）**都已落地。测试 **1
 
 状态（2026-12-01）：`domain/` 与 `agent/` 已完成；`adapters/` 落了 Home Assistant、打印机、
 文档、命令/执行通道、上网、MCP 接入点与设备语音（`device_ws`/`device_asr`/`device_vad`/`device_audio`）；
-CLI/Web/API 仍是 `main.py` / `server.py`，**没有全部迁进 `adapters/`**（见 §10.1「拆巨型文件」）。
+CLI 仍是 `main.py`，Web/API 仍以 `server.py` 为入口，但**路由已按领域拆进 `api/`**
+（views / data / settings，3421 → 2711 行）；剩下 chat/voice/v1、设备 WS/OTA、静态页和 MCP 还在
+`server.py`（见 §10.1「拆巨型文件」）。
 
 目标：不改变现有行为，把代码分层，为后续扩展留接口。
 
@@ -695,7 +697,7 @@ CLI/Web/API 仍是 `main.py` / `server.py`，**没有全部迁进 `adapters/`**�
 | 数据库迁移（`user_version` / 回滚） | **已做（2026-11-30）**：`domain/migrate.py` 管版本、迁移前 sqlite 备份（每库留 3 份）、加列幂等；`dialogue` / `facts` / `tasks` / `agent` 四个库已接入 | 下次再加列/拆表时照清单加一步 | 回滚：库版本比代码新就不动；真要退，先拿 `.bak-` 那份回来 |
 | `trace_id` / 限流 | 观测债，可以搁 | 同一次请求在日志里查不清；或语音连发、网页双发、LLM 账单异常 | 中间件发 `X-Trace-Id`；内存令牌桶按 `client_id` 限速，同一会话并发 1 |
 | 评测进 CI | 本地版已做（`--json` / `--baseline` / `eval_diff.py`）；**部署后自动跑已落地（2026-11-29）**：`deploy_server.sh` 健康检查过了就跑 43 条，和上一份一样不留、有变化才存 `data/eval/`，只告警不回滚 | 等到「改了代码但没部署，也要知道有没有退化」那天 | 复用基线文件，GitHub Actions 夜间跑真模型、结果存 artifact |
-| 拆巨型文件 | 纯维护税，不影响对错 | 每次改 `server.py` 都要在 2800 行里找位置 | 先拆路由成 `APIRouter`（机械迁移，不动逻辑），`tools.py` 拆包，`_agent_loop` 最后 |
+| 拆巨型文件 | **第一步已做（2026-12-01）**：路由按领域搬进 `api/`（views / data / settings），`server.py` 3421 → 2711 行，`build(srv)` 传模块对象（`python server.py` 也能用）；剩下 chat/voice/v1、设备 WS/OTA、静态页和 MCP，以及 `tools.py` 拆包、`_agent_loop` | 每次改 `server.py` 还要在两千多行里找位置 | 下一刀切 `/api/chat` + `/api/voice` + `/v1`（要先把 `_handle_voice_sync` / `_synthesize` 的测试补齐）；`tools.py` 按领域拆包；`_agent_loop` 最后 |
 | 向量检索 / RAG | 不是缺陷，是本来没做 | 用户开始说「我明明记过」 | 先加命中次数排序和实体别名（后者已有），再谈 embedding |
 | 多用户 / 权限 | 单家庭，没有第二个用户 | 第二个人或第二个家庭接进来 | 先做 token → 空间绑定；`X-Space-Id` 现在不参与鉴权，那天必须改 |
 

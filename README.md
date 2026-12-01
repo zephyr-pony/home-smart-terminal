@@ -595,7 +595,8 @@ Web Push 也走同一个入口（见上一节）。
 ├── wake_word.py     # 唤醒词解析
 ├── assistant.py     # 核心编排和 Agent loop（软提醒注入、回复校验、提醒措辞）
 ├── tools.py         # OpenAI function calling 工具注册
-├── server.py        # FastAPI 服务端：REST / SSE / MCP 接入点 / 提醒循环
+├── server.py        # FastAPI 服务端：启动/依赖/提醒循环/设备语音，路由在 api/
+├── api/             # 从 server.py 拆出的路由组（views 看板统计 / data 列表增删 / settings 配置推送）
 ├── config.py        # 集中配置（从 .env 加载）
 ├── audio_io.py      # PyAudio 录音与 pygame 播放
 ├── stt.py           # FunASR SenseVoice 语音识别
