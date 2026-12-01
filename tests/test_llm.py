@@ -263,3 +263,70 @@ def test_proxy_untouched_when_unset(monkeypatch):
     client = make_llm(monkeypatch, captured)
     client.chat_with_tools([{"role": "user", "content": "hi"}], tools=[])
     assert captured["proxies"] is None
+
+
+# ---- 用量记录（阶段 6 的成本统计）：两个出口都要记，别只记非流式 ----
+
+def _temp_usage(monkeypatch, tmp_path):
+    from agent import usage
+    monkeypatch.setattr(usage, "LOG_PATH", str(tmp_path / "usage.jsonl"))
+    monkeypatch.setattr(usage, "ENABLED", True)
+    return usage
+
+
+def test_chat_records_usage(monkeypatch, tmp_path):
+    usage = _temp_usage(monkeypatch, tmp_path)
+    monkeypatch.setattr(llm, "BASE_URL", "http://example.com/v1")
+    monkeypatch.setattr(llm, "API_KEY", "k")
+
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
+        return FakeResponse({
+            "choices": [{"message": {"role": "assistant", "content": "好"}}],
+            "usage": {"prompt_tokens": 7000, "completion_tokens": 60,
+                      "total_tokens": 7060},
+        })
+
+    monkeypatch.setattr(llm.requests, "post", fake_post)
+    llm.LLM("test-model").chat_with_tools(
+        [{"role": "user", "content": "hi"}], tools=[])
+
+    items = usage.tail(5)
+    assert len(items) == 1
+    assert items[0]["model"] == "test-model" and items[0]["kind"] == "chat"
+    assert items[0]["prompt"] == 7000 and items[0]["completion"] == 60
+
+
+def test_stream_captures_usage_chunk(monkeypatch, tmp_path):
+    """流式的用量在单独的块里（choices 为空）——原来这里被 continue 掉了。"""
+    usage = _temp_usage(monkeypatch, tmp_path)
+    captured = {}
+    client = patch_stream(monkeypatch, [
+        'data: {"choices":[{"delta":{"content":"你好"}}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":1200,'
+        '"completion_tokens":30,"total_tokens":1230}}',
+        "data: [DONE]",
+    ], captured)
+
+    data = client.chat_with_tools_stream(
+        [{"role": "user", "content": "hi"}], tools=[], on_delta=lambda _p: None)
+
+    assert data["choices"][0]["message"]["content"] == "你好"
+    assert data["usage"]["total_tokens"] == 1230
+    items = usage.tail(5)
+    assert len(items) == 1 and items[0]["kind"] == "stream"
+    assert items[0]["prompt"] == 1200 and items[0]["completion"] == 30
+
+
+def test_stream_without_usage_is_flagged(monkeypatch, tmp_path):
+    """网关不给用量时也记一条调用，标 no_usage，别当成「花了 0 token」。"""
+    usage = _temp_usage(monkeypatch, tmp_path)
+    captured = {}
+    client = patch_stream(monkeypatch, [
+        'data: {"choices":[{"delta":{"content":"好"}}]}',
+        "data: [DONE]",
+    ], captured)
+    client.chat_with_tools_stream(
+        [{"role": "user", "content": "hi"}], tools=[], on_delta=lambda _p: None)
+    items = usage.tail(5)
+    assert len(items) == 1 and items[0]["no_usage"] is True
+    assert items[0]["total"] == 0

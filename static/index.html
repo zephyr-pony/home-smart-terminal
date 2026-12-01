@@ -651,7 +651,7 @@ html, body {
   .card { padding: 10px 12px; }
   .card .num { font-size: 20px; }
   /* 列表两列，880px 宽的单列一行只有十几个字，太散 */
-  #overview-due, #thinking-list, #prints-list, #data-list {
+  #overview-due, #thinking-list, #prints-list, #data-list, #usage-list {
     display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start;
   }
   /* 设置项两列，省一半滚动 */
@@ -749,6 +749,9 @@ html, body {
         <h3 class="section-title">思考开关</h3>
         <div id="thinking-summary" class="muted stat-detail"></div>
         <div id="thinking-list" class="list"></div>
+        <h3 class="section-title">用量与花费</h3>
+        <div id="usage-summary" class="muted stat-detail"></div>
+        <div id="usage-list" class="list"></div>
         <h3 class="section-title">最近打印</h3>
         <div id="printer-status" class="printer-line"></div>
         <div id="prints-list" class="list"></div>
@@ -989,6 +992,8 @@ html, body {
   var speakersRefresh = document.getElementById('speakers-refresh');
   var thinkingSummary = document.getElementById('thinking-summary');
   var thinkingList = document.getElementById('thinking-list');
+  var usageSummary = document.getElementById('usage-summary');
+  var usageList = document.getElementById('usage-list');
   var printsList = document.getElementById('prints-list');
   var printerStatus = document.getElementById('printer-status');
   var deviceInfo = document.getElementById('device-info');
@@ -1799,6 +1804,7 @@ html, body {
       overviewDue.innerHTML = '<div class="empty">加载失败：' + esc(requestErrorText(err)) + '</div>';
     });
     loadThinking();
+    loadUsage();
     loadPrinterStatus();
     loadPrints();
     loadProfileSuggestions();
@@ -1886,6 +1892,72 @@ html, body {
     }).catch(function(err) {
       thinkingSummary.textContent = '';
       thinkingList.innerHTML =
+        '<div class="empty">加载失败：' + esc(requestErrorText(err)) + '</div>';
+    });
+  }
+
+  // ---- 用量与花费（阶段 6 的成本统计）：最近 7 天，按天列出 ----
+  // 单价没填就只说 token——替用户猜一个价格算钱，比不显示更糟。
+  function fmtTokens(n) {
+    n = Number(n || 0);
+    if (n >= 1000000) return (n / 1000000).toFixed(2) + ' M';
+    if (n >= 10000) return (n / 10000).toFixed(1) + ' 万';
+    return String(n);
+  }
+
+  function fmtCost(cost, currency) {
+    if (cost == null) return '';
+    return '约 ' + Number(cost).toFixed(cost < 1 ? 3 : 2) + ' ' + (currency || '元');
+  }
+
+  function usageDayLabel(day) {
+    var now = new Date();
+    function key(d) {
+      return d.getFullYear() + '-' +
+        ('0' + (d.getMonth() + 1)).slice(-2) + '-' +
+        ('0' + d.getDate()).slice(-2);
+    }
+    if (day === key(now)) return '今天';
+    if (day === key(new Date(now.getTime() - 86400000))) return '昨天';
+    return Number(day.slice(5, 7)) + '月' + Number(day.slice(8, 10)) + '日';
+  }
+
+  function loadUsage() {
+    if (!usageList) return;
+    apiFetch('/api/usage?days=7').then(function(d) {
+      if (d.enabled === false) {
+        usageSummary.textContent = '记录已关闭（USAGE_LOG_ENABLED=0）';
+        usageList.innerHTML = '';
+        return;
+      }
+      var total = d.total || {};
+      var price = d.price || {};
+      var parts = [
+        '近 ' + (d.days_window || 7) + ' 天 ' + (total.calls || 0) + ' 次调用',
+        'token ' + fmtTokens(total.total) + '（输入 ' + fmtTokens(total.prompt) +
+          ' / 输出 ' + fmtTokens(total.completion) + '）'
+      ];
+      var money = fmtCost(total.cost, price.currency);
+      if (money) parts.push(money);
+      if (total.avg_seconds) parts.push('平均 ' + total.avg_seconds + ' s');
+      if (!price.priced) parts.push('没填单价，只显示 token');
+      if (total.no_usage) parts.push(total.no_usage + ' 次网关没给用量');
+      usageSummary.textContent = parts.join(' · ');
+
+      var rows = d.days || [];
+      usageList.innerHTML = rows.length ? rows.map(function(row) {
+        var dayMoney = fmtCost(row.cost, price.currency);
+        var meta = ['输入 ' + fmtTokens(row.prompt),
+                    '输出 ' + fmtTokens(row.completion),
+                    '平均 ' + row.avg_seconds + ' s'];
+        return '<div class="list-row">' + esc(usageDayLabel(row.date)) +
+          '<div class="meta">' + esc((row.calls || 0) + ' 次 · ' +
+            fmtTokens(row.total) + ' token' + (dayMoney ? ' · ' + dayMoney : '')) +
+          '</div><div class="meta">' + esc(meta.join(' · ')) + '</div></div>';
+      }).join('') : '<div class="empty">还没有用量记录。</div>';
+    }).catch(function(err) {
+      usageSummary.textContent = '';
+      usageList.innerHTML =
         '<div class="empty">加载失败：' + esc(requestErrorText(err)) + '</div>';
     });
   }
@@ -2319,7 +2391,9 @@ html, body {
     ['DIALOGUE_KEEP_DAYS', '对话保留天数', 'number'],
     ['PROFILE_MINING_ENABLED', '夜间提炼习惯（1 开 / 0 关）', 'number'],
     ['WAKE_WORD', '唤醒词', 'text'],
-    ['WAKE_ACK_TEXT', '唤醒应答', 'text']
+    ['WAKE_ACK_TEXT', '唤醒应答', 'text'],
+    ['LLM_PRICE_INPUT', '输入单价（元/百万 token，0=不算钱）', 'number'],
+    ['LLM_PRICE_OUTPUT', '输出单价（元/百万 token，0=不算钱）', 'number']
   ];
 
   function loadConfig() {
@@ -2347,7 +2421,8 @@ html, body {
       settingsForm.innerHTML = CONFIG_FIELDS.map(function(field) {
         return '<div class="field"><label>' + esc(field[1]) + '（' + esc(field[0]) +
           '）</label><input data-config-key="' + esc(field[0]) + '" type="' + field[2] +
-          '" value="' + esc(values[field[0]]) + '"></div>';
+          '"' + (field[2] === 'number' ? ' step="any"' : '') +
+          ' value="' + esc(values[field[0]]) + '"></div>';
       }).join('');
       settingsMsg.textContent = '配置保存到本地 .env，重启服务端后生效。';
       refreshPushUi();

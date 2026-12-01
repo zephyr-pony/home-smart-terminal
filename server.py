@@ -91,6 +91,7 @@ from config import (
 )
 from agent import wording
 from agent import thinking
+from agent import usage as usage_log
 from agent.dates import parse_date_text
 from agent.distill import MemoryDistiller, distillation_due
 from agent.profile_miner import ProfileMiner
@@ -365,6 +366,9 @@ CONFIG_FIELDS = {
     "PROFILE_MINING_ENABLED": ("int", 0, 1),
     "WAKE_WORD": ("str", 1, 20),
     "WAKE_ACK_TEXT": ("str", 0, 50),
+    # 单价（元 / 百万 token）：填了才把用量折算成钱，0 = 只显示 token
+    "LLM_PRICE_INPUT": ("float", 0, 10000),
+    "LLM_PRICE_OUTPUT": ("float", 0, 10000),
 }
 
 
@@ -389,6 +393,15 @@ def _coerce_config_value(key, value):
         if number < low or number > high:
             raise ValueError(f"{key} 必须在 {low}..{high} 之间")
         return number
+    if kind == "float":
+        # 单价是「元 / 百万 token」，小数很常见（0.5）；写回 .env 时去掉多余的 0
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} 必须是数字")
+        if number < low or number > high:
+            raise ValueError(f"{key} 必须在 {low}..{high} 之间")
+        return round(number, 6)
 
     text = str(value or "").strip()
     if "\n" in text or len(text) < low or len(text) > high:
@@ -2129,7 +2142,7 @@ def _runtime_sync(data_dir=None, print_dir=None):
     core_bytes = 0
     for name in ("memory.db", "items.db", "tasks.db", "facts.db",
                  "agent.db", "push.db", "prints.db", "dialogue.db",
-                 "thinking.jsonl", "distill_state.json",
+                 "thinking.jsonl", "usage.jsonl", "distill_state.json",
                  "profile_mine_state.json"):
         path = os.path.join(data_dir, name)
         try:
@@ -2375,6 +2388,20 @@ async def api_thinking(limit: int = 50, _auth=Depends(require_api_token)):
         "items": rows,
         "summary": stats,
     }
+
+
+@app.get("/api/usage")
+async def api_usage(days: int = 7, _auth=Depends(require_api_token)):
+    """LLM 用量与花费（阶段 6 的成本统计）：按天 + 按模型。
+
+    只读观测数据（`data/usage.jsonl`），不是用户资产，删了不影响任何回答。
+    花费按 `.env` 的 `LLM_PRICE_INPUT` / `LLM_PRICE_OUTPUT`（元 / 百万 token）折算；
+    没填就返回 `cost=None`、`priced=false`，前端只说 token 不编钱数。
+    """
+    data = await asyncio.to_thread(usage_log.summary, days)
+    data["ok"] = True
+    data["enabled"] = bool(usage_log.ENABLED)
+    return data
 
 
 @app.get("/api/prints")

@@ -62,6 +62,13 @@ LLM_REASONING_EFFORT = _get("LLM_REASONING_EFFORT", "")
 LLM_THINKING_EFFORT = _get("LLM_THINKING_EFFORT", "medium")
 # 记不记录「这轮有没有开思考」（data/thinking.jsonl，调试用，可关）
 THINKING_LOG_ENABLED = _get_int("THINKING_LOG_ENABLED", 1)
+# 记不记录每次 LLM 调用的用量（data/usage.jsonl：模型、输入/输出 token、耗时）。
+# 和思考日志一样是观测数据，删了不影响回答；用来回答「这个月花了多少」。
+USAGE_LOG_ENABLED = _get_int("USAGE_LOG_ENABLED", 1)
+# 单价（元 / 百万 token），只用来把 token 折算成钱；留 0 就只显示 token。
+# 各家价格差很多（还分缓存命中/未命中），这里不猜默认值，照账单填自己的。
+LLM_PRICE_INPUT = _get_float("LLM_PRICE_INPUT", 0)
+LLM_PRICE_OUTPUT = _get_float("LLM_PRICE_OUTPUT", 0)
 # 部分后端（llama.cpp / vLLM）用 chat_template_kwargs 关思考，值是 JSON，如
 # LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}
 LLM_CHAT_TEMPLATE_KWARGS = _get("LLM_CHAT_TEMPLATE_KWARGS", "")

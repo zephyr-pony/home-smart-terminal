@@ -70,7 +70,7 @@
   拍照 / 设备工具 MCP 透传、声纹认人、播报中喊「停」、唤醒词文本单独处理。**小智服务端已停**。
 - 执行通道降权（D86：`run_python` / `run_shell` 以另一个 uid 跑）、MCP 接入点（给外部客户端）、
   Home Assistant 事件（门锁会说清「谁用什么开的门」）。
-- 评测与回归：1036 条 pytest；45 条真模型用例（最近 45/45；「鸡蛋进记忆还是物品」那条有抖动，
+- 评测与回归：1057 条 pytest；45 条真模型用例（最近 45/45；「鸡蛋进记忆还是物品」那条有抖动，
   单跑就过，算已知噪声）；整链软测试 `scripts/device_soft_test.py`；部署后自动跑并与上一份对比（D95）。
 
 ### 主要差距
@@ -82,7 +82,9 @@
 - 没有 RAG，也没有地图/公交这类实时工具（天气、搜索、网页抓取已有）。
 - 多家庭/多终端：目录级空间隔离已落地，但「认人 → 落到哪个空间」和跨空间汇总没做。
 - HA 事件只验证了灯和门锁，水浸/烟感/门磁还没真正触发过（缺传感器）。
-- 没有 tracing、成本统计；语义记忆仍是「原文 + 摘要」，没有向量检索。
+- 没有 tracing；语义记忆仍是「原文 + 摘要」，没有向量检索。成本统计已在 2026-12-01 补上
+  （每次 LLM 调用记 token / 耗时到 `data/usage.jsonl`，`GET /api/usage` 按天按模型汇总，
+  填了单价才折算成钱）。
 
 ## 3. 目标架构
 
@@ -434,7 +436,7 @@ POST /v1/actions/act-1/confirm
 ## 7. 分阶段计划
 
 当前进展（2026-12-01 校对）：阶段 0–2 的主体、Web 控制台、Web Push、拍照问答、周期提醒、
-Home Assistant 接入、**设备语音自建（D96）**都已落地。测试 **1036** 条；
+Home Assistant 接入、**设备语音自建（D96）**都已落地。测试 **1057** 条；
 `scripts/eval_accuracy.py` **45** 条真模型用例（45/45），整链软测试 `scripts/device_soft_test.py`。
 下一阶段主线是**设备真机剩下那几项验收**，不是 Android App（见 §17–§19 的调整）。
 
@@ -585,9 +587,10 @@ CLI/Web/API 仍是 `main.py` / `server.py`，**没有全部迁进 `adapters/`**�
 
 ### 阶段 6：Agent 化增强与评测
 
-状态（2026-12-01）：**评测已落地**（45 条真模型用例 + 1036 条 pytest，部署后自动跑并与上一份比）；
-多步子任务（只读 `spawn_agent`）与技能包（D89）已做；主动建议、tracing、成本统计仍未做，
-也还没评估第三方框架。
+状态（2026-12-01）：**评测已落地**（45 条真模型用例 + 1057 条 pytest，部署后自动跑并与上一份比）；
+多步子任务（只读 `spawn_agent`）与技能包（D89）已做；**成本统计已做**（`agent/usage.py` +
+`data/usage.jsonl`，`GET /api/usage`，概览页「用量与花费」，单价在 `.env` 里填）；
+主动建议、tracing 仍未做，也还没评估第三方框架。
 
 目标：多步任务、主动建议、可持续迭代。
 
@@ -610,7 +613,7 @@ CLI/Web/API 仍是 `main.py` / `server.py`，**没有全部迁进 `adapters/`**�
 
 - **歧义/澄清**：`tests/test_clarify.py` + 评测集里的两轮澄清用例（电费、牛奶）。
 - **工具与护栏**：`tests/test_guard.py`、`test_confirm.py`、`test_propose.py`、`test_verify.py`。
-- **回归**：1036 条 pytest；正确率基线 `scripts/eval_accuracy.py` 45 条真模型用例（45/45，
+- **回归**：1057 条 pytest；正确率基线 `scripts/eval_accuracy.py` 45 条真模型用例（45/45，
   平均 4.7 s/条），直接跑 `pytest tests -q` 即可，评测另行手动跑。
 - **端到端**：`scripts/xiaozhi_probe.py`（小智协议单句探针）、`scripts/device_soft_test.py`
   （四个场景带断言的整链软测试）、`scripts/fake_camera_device.py`（拍照整链，无硬件）。

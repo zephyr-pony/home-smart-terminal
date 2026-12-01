@@ -17,6 +17,7 @@ from config import (
     LLM_CHAT_TEMPLATE_KWARGS,
     LLM_PROXY,
 )
+from agent import usage as usage_log
 
 BASE_URL = LLM_BASE_URL
 API_KEY = LLM_API_KEY
@@ -160,6 +161,7 @@ class LLM:
         for attempt in range(retries + 1):
             proxies = _proxy_map() if _use_proxy() else None
             try:
+                started = time.monotonic()
                 resp = requests.post(
                     f"{BASE_URL}/chat/completions",
                     json=body,
@@ -176,6 +178,12 @@ class LLM:
                     or not choices[0].get("message")
                 ):
                     raise ValueError("LLM 响应缺少 choices/message")
+                # 用量记在出口这一处：所有入口（网页/CLI/设备/子任务/看图）都经过它
+                if isinstance(data, dict):
+                    usage_log.record(
+                        body["model"], data.get("usage"),
+                        time.monotonic() - started, "chat",
+                    )
                 return data
             except (requests.RequestException, ValueError) as exc:
                 last_error = _describe_error(exc)
@@ -228,28 +236,35 @@ class LLM:
         _apply_reasoning(body)
 
         proxies = _proxy_map() if _use_proxy() else None
+        started = time.monotonic()
         try:
-            return self._stream_once(body, proxies, on_delta)
+            result = self._stream_once(body, proxies, on_delta)
         except Exception as exc:
             # 直连不通就先试代理，代理也不通再回到直连 —— 和 chat_with_tools 一致
             if proxies is None and _proxy_map() and _is_connectivity_error(exc):
                 _note_direct_failure()
                 try:
-                    return self._stream_once(body, _proxy_map(), on_delta)
+                    result = self._stream_once(body, _proxy_map(), on_delta)
                 except Exception as proxy_exc:
                     _note_proxy_failure()
                     raise RuntimeError(
                         f"LLM 流式请求失败：{_describe_error(proxy_exc)}"
                     ) from proxy_exc
-            if proxies is not None and _is_connectivity_error(exc):
+            elif proxies is not None and _is_connectivity_error(exc):
                 _note_proxy_failure()
                 try:
-                    return self._stream_once(body, None, on_delta)
+                    result = self._stream_once(body, None, on_delta)
                 except Exception as direct_exc:
                     raise RuntimeError(
                         f"LLM 流式请求失败：{_describe_error(direct_exc)}"
                     ) from direct_exc
-            raise RuntimeError(f"LLM 流式请求失败：{_describe_error(exc)}") from exc
+            else:
+                raise RuntimeError(f"LLM 流式请求失败：{_describe_error(exc)}") from exc
+        usage_log.record(
+            body["model"], result.get("usage"),
+            time.monotonic() - started, "stream",
+        )
+        return result
 
     def _stream_once(self, body, proxies, on_delta):
         resp = requests.post(
@@ -268,6 +283,7 @@ class LLM:
         content_parts = []
         tool_calls = {}
         finish = None
+        usage_data = None
 
         for raw in resp.iter_lines(decode_unicode=False):
             if not raw:
@@ -282,6 +298,9 @@ class LLM:
                 chunk = json.loads(payload)
             except ValueError:
                 continue
+            # 用量块的 choices 是空数组，原来在这里被 continue 掉了（成本统计要它）
+            if chunk.get("usage"):
+                usage_data = chunk["usage"]
             choices = chunk.get("choices") or []
             if not choices:
                 continue
@@ -321,7 +340,8 @@ class LLM:
             "choices": [{
                 "message": message,
                 "finish_reason": finish or "stop",
-            }]
+            }],
+            "usage": usage_data,
         }
 
 

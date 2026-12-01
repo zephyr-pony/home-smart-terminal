@@ -245,6 +245,7 @@ docker compose up -d --build
 | `/api/spaces` | GET | 已存在的空间（`X-Space-Id` 请求头选空间，不带 = 默认空间） |
 | `/api/stats` | GET | 概览统计：数量、任务状态、到期物品/任务、设备在线情况 |
 | `/api/thinking` | GET | 「这轮有没有开思考」的观察记录（最近 20 轮 + 统计），`limit` 可调 |
+| `/api/usage` | GET | LLM 用量与花费：按天 + 按模型（`days` 默认 7）；单价没填就只给 token |
 | `/api/dialogue` | GET / DELETE | 对话记录：存了几句、保留几天、最近几句；`DELETE` 清空原文（画像和记忆是提炼后的结论，不清） |
 | `/api/profile/suggestions` | GET | 等用户点头的画像候选：结论 + 原话证据（夜里提炼出来的） |
 | `/api/profile/suggestions/{id}` | POST | 采纳 / 忽略一条候选：`{action: "accept" \| "dismiss"}`；采纳就是 D59 要的那声点头 |
@@ -394,6 +395,9 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `LLM_REASONING_EFFORT` | `off` | 默认思考档位，值原样传给网关：commandcode 用 `off` 关，aisp 用 `none` 关；留空表示不传该参数 |
 | `LLM_THINKING_EFFORT` | `medium` | 模型自己调 `set_thinking(true)` 后本轮用的档位（默认关，够用才开） |
 | `THINKING_LOG_ENABLED` | `1` | 记录「这轮有没有开思考」到 `data/thinking.jsonl`，`GET /api/thinking` 可看 |
+| `USAGE_LOG_ENABLED` | `1` | 记录每次 LLM 调用的用量（模型、输入/输出 token、耗时）到 `data/usage.jsonl`，`GET /api/usage` 可看 |
+| `LLM_PRICE_INPUT` | `0` | 输入单价（元 / 百万 token），用来把用量折算成钱；`0` 只显示 token |
+| `LLM_PRICE_OUTPUT` | `0` | 输出单价（元 / 百万 token），同上 |
 | `LLM_PROXY` | 空 | 访问网关的备用代理（如 `http://127.0.0.1:10808`）。**先直连，连不上才走它**；直连失败后 5 分钟内优先代理，之后自动再试直连 |
 | `WEB_PROXY` | 空 | 搜索/抓页面用哪个代理；留空直连（不借用 `LLM_PROXY`） |
 | `VISION_CONTEXT_SECONDS` | `180` | 拍照后「刚才看到什么」在会话里保留多久；只在内存，不进记忆库 |
@@ -688,6 +692,7 @@ Web Push 也走同一个入口（见上一节）。
 - [x] 部署后自动评测（D95）：健康检查通过才跑 45 条，和上一份比，只告警不回滚
 - [x] 画像里的习惯动态化（D99）：7 天滑动窗口判定，习惯久了不出现自动退场，说过的偏好不动
 - [x] 多终端（D100）：位置表（`/api/devices`）、晚间兜底只念卧室、几台同时被唤醒时先醒的应答
+- [x] LLM 用量与花费：每次调用记 token / 耗时（`data/usage.jsonl`），概览页按天看，填了单价就折算成钱
 
 下一步：
 

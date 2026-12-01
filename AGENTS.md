@@ -514,13 +514,21 @@ pytest tests -q
 
 - 容器日志统一走 stdout，靠 compose 的 `logging`（json-file，10MB × 3 份）轮转；
   不要再给应用加文件日志（写失败、占盘、和 Docker 抢着滚）。改 compose 时这段别丢。
-- `/api/status` 与 `/api/stats` 的 `runtime` 只数 `DATA_DIR` 顶层库、打印目录和思考日志，
+- `/api/status` 与 `/api/stats` 的 `runtime` 只数 `DATA_DIR` 顶层库、打印目录和思考/用量日志，
   不要去 walk `work/`、`home/`（pip 包和模型几百 MB，走一遍很慢）。概览页「运行状态」用它。
-- 数据增长看三处：`core_mb`（库 + 思考日志）、`print_mb`（打印原件，按 `PRINT_KEEP_DAYS` 清）、
+- 数据增长看三处：`core_mb`（库 + 思考/用量日志）、`print_mb`（打印原件，按 `PRINT_KEEP_DAYS` 清）、
   `disk_free_gb`；备份在宿主机 `backups/`，容器里看不到。
 - `/api/stats` 的 `device` 是概览页「设备」一栏的数据源：`online`（自建语音链路有没有设备）、
   `sessions`（在线终端数）、`channels`（回退栈 SSE 订阅数）、`dropped_events`（队列满丢掉的提醒）。
   只读计数，不读音频也不碰会话；`online=false` 不代表坏，说明现在没人跟它说话。
+- **LLM 用量与花费**（阶段 6 的成本统计）：每次调用的 token / 耗时在 `llm.py` 的**出口**记一条
+  （`agent/usage.py` → `data/usage.jsonl`），网页、CLI、设备语音、看图、子任务、提醒措辞都经过
+  那一处；新增调用方式别绕开 `LLM` 类自己发请求，否则统计就漏了。流式的用量块 `choices`
+  是空的，`_consume_stream` 必须**先取 usage 再判断 choices**，否则整条流式的账全丢。
+  花费在**读取时**才按 `.env` 的 `LLM_PRICE_INPUT` / `LLM_PRICE_OUTPUT`（元 / 百万 token）折算，
+  没填就是 `cost=null`（不是 0——「不知道花了多少」和「花了 0 元」不是一回事），前端只说 token；
+  网关没返回 usage 的调用记 `no_usage`，汇总里单列，别把 0 混进平均值。
+  和思考日志一样是观测数据，不进备份的核心资产，`USAGE_LOG_ENABLED=0` 关掉。
 
 ### 提醒与 SSE
 
