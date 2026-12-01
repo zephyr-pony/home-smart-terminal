@@ -74,6 +74,9 @@ BARGE_IN_SPEECH_MS = 400
 BARGE_IN_MIN_SPEECH_MS = 240
 # 识别没命中打断词之后的冷却：同一句话别反复送识别
 BARGE_IN_COOLDOWN_SECONDS = 1.0
+# 喊停之后安静这么久，上行的帧全丢掉：那几个字（和 tts stop 前后的回声）
+# 不能再变成下一轮提问
+BARGE_IN_IGNORE_SECONDS = 0.8
 # 送去识别的音频长度：2.2 秒。窗口太短时用户那声「停」只占一小段，
 # 前面全是我们自己的回声，识别出来常是「行」「钱」这类噪声。
 BARGE_IN_FRAMES = 36
@@ -461,6 +464,9 @@ class DeviceSession:
         self._endpointer = endpointer
         # 播报中判「喊停」的第二个 VAD（和上面那个分开，免得状态互相污染）
         self._barge_in = barge_in
+        # 喊停之后的一小段时间里丢掉上行：那几个字（「停」）的尾音和 tts stop 前后的
+        # 回声都不能变成下一轮提问（2026-12-01 真机：刚停下来又问了一句「停」）
+        self._ignore_audio_until = 0.0
         # 声纹（④）：identify(frames) → {"speaker_id", "name"} / None；
         # enroll(name, frames) → 登记结果。都可能是 None（没模型/没接）。
         self._identify = identify
@@ -680,6 +686,10 @@ class DeviceSession:
         self._rx_frames += 1
         if self._rx_frames == 1:
             print("⬆️ 上行音频开始（首帧）", flush=True)
+        if time.monotonic() < self._ignore_audio_until:
+            # 刚被喊停：这一小段是「停」的尾音和 tts stop 前后的回声，不算新问题
+            self._last_rx = time.monotonic()
+            return
         if self._playing:
             self._remember_audio(chunk)
             self._feed_barge_in(chunk)
@@ -796,6 +806,14 @@ class DeviceSession:
             self._barge_in.reset()
         if self._turn is not None and not self._turn.done():
             self._turn.cancel()
+        # 喊停那几个字不能再当成新问题：清帧、重置收尾判断，再静默一小段把
+        # 「停」的尾音和 tts stop 前后的回声丢掉（真机：刚停下又问一句「停。」）。
+        self._frames = []
+        self._dropped_frames = 0
+        self._fallback_ms = 0
+        if self._endpointer is not None:
+            self._endpointer.reset()
+        self._ignore_audio_until = time.monotonic() + BARGE_IN_IGNORE_SECONDS
         print("✋ 打断播报", flush=True)
         await self._send({
             "type": "tts", "state": "stop", "session_id": self.session_id,

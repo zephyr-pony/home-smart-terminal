@@ -1279,6 +1279,34 @@ def test_single_syllable_stop_is_recognised_by_its_usual_mishearing():
     assert not device_ws_module._is_short_stop("。", 300)
 
 
+def test_the_word_that_stopped_playback_is_not_a_new_question(monkeypatch):
+    """喊停之后的尾音和回声不能变成下一轮（真机：刚停下又问了一句「停。」）。
+
+    静默窗口过去以后要照常能听新问题，别把设备变聋。
+    """
+    monkeypatch.setattr(device_ws_module, "BARGE_IN_IGNORE_SECONDS", 0.05)
+    websocket = _FakeWebSocket()
+    session = device_ws_module.DeviceSession(
+        websocket, lambda *a, **k: {"reply": ""}, stub_text="",
+        transcribe=lambda frames: "停",
+    )
+    session.session_id = "s"
+    session._realtime = True
+    session._endpointer = _FakeEndpointer(frames=1)
+
+    async def scenario():
+        await session._stop_playback()
+        session._on_audio_frame(b"\x00" * 40)
+        assert session._turn is None
+
+        await asyncio.sleep(0.1)           # 静默窗口过去
+        session._on_audio_frame(b"\x00" * 40)
+        assert session._turn is not None
+        session._turn.cancel()
+
+    asyncio.run(scenario())
+
+
 def test_interrupt_words_are_recognised_but_not_their_negation():
     assert device_ws_module._is_interrupt("停")
     assert device_ws_module._is_interrupt("停下来")
