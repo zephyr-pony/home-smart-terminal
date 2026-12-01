@@ -140,6 +140,24 @@ VISION_SYSTEM_PROMPT = """你在看客厅终端刚拍的一张照片，要直接
 """
 
 
+def _log_round(index, seconds, data):
+    """每轮 LLM 的耗时和 token（诊断日志）。
+
+    为什么打这个：语音首包 5–7 秒，其中大半是模型两轮。要判断省在哪（工具 schema
+    的 prefill、还是解码），得先看得见每轮多久、prompt 多大（D98）。
+    """
+    try:
+        usage = (data or {}).get("usage") or {}
+        prompt = usage.get("prompt_tokens")
+        completion = usage.get("completion_tokens")
+        detail = ""
+        if prompt:
+            detail = "（prompt %s / 输出 %s）" % (prompt, completion)
+        print("🧠 第 %d 轮 %.2fs%s" % (index + 1, seconds, detail), flush=True)
+    except Exception:
+        pass
+
+
 class Assistant:
     """家庭智能终端核心编排。"""
 
@@ -1326,6 +1344,7 @@ class Assistant:
         # 本轮改成 LLM_THINKING_EFFORT，下一轮用户说话时自然复位（D63）
         effort = None
         for _turn in range(max_loops):
+            round_started = time.monotonic()
             # 第一轮只决定「调不调工具、调哪个」，第二轮才组织要说的话；
             # 配了 decision_llm 就分开用，没配则两轮同一个模型。
             client = self.decision_llm if (_turn == 0 and self.decision_llm is not None) else self.llm
@@ -1363,6 +1382,7 @@ class Assistant:
                         messages, turn_schemas, max_tokens=turn_tokens,
                         reasoning_effort=effort,
                     )
+                _log_round(_turn, time.monotonic() - round_started, data)
             except Exception as exc:
                 print(f"⚠️ LLM 调用失败：{exc}")
                 return "chat", "抱歉，我现在连不上大脑，请稍后再试。", {
