@@ -745,6 +745,8 @@ html, body {
         <h3 class="section-title">最近打印</h3>
         <div id="printer-status" class="printer-line"></div>
         <div id="prints-list" class="list"></div>
+        <h3 class="section-title">设备</h3>
+        <div id="device-info" class="muted stat-detail"></div>
         <h3 class="section-title">运行状态</h3>
         <div id="runtime-info" class="muted stat-detail"></div>
       </div>
@@ -982,6 +984,7 @@ html, body {
   var thinkingList = document.getElementById('thinking-list');
   var printsList = document.getElementById('prints-list');
   var printerStatus = document.getElementById('printer-status');
+  var deviceInfo = document.getElementById('device-info');
   var runtimeInfo = document.getElementById('runtime-info');
   var dataTabs   = document.getElementById('data-tabs');
   var dataList   = document.getElementById('data-list');
@@ -1743,6 +1746,18 @@ html, body {
           ' · 打印文件 ' + (rt.print_files || 0) + ' 个（' + (rt.print_mb || 0) + ' MB）' +
           ' · 磁盘剩余 ' + (rt.disk_free_gb || 0) + ' / ' +
           (rt.disk_total_gb || 0) + ' GB';
+      }
+
+      // 设备（D96）：语音终端连没连上。丢过事件说明有接收端太慢，顺手报出来
+      var dev = d.device || {};
+      if (deviceInfo) {
+        var deviceParts = ['语音终端：' + (dev.online ? '在线' : '离线')];
+        if (dev.sessions) deviceParts.push('在线 ' + dev.sessions + ' 台');
+        if (dev.channels) deviceParts.push('回退通道 ' + dev.channels + ' 个');
+        if (dev.dropped_events) {
+          deviceParts.push('已丢弃 ' + dev.dropped_events + ' 条事件（接收端太慢）');
+        }
+        deviceInfo.textContent = deviceParts.join(' · ');
       }
 
       var rows = [];

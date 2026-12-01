@@ -464,6 +464,21 @@ def _require_confirm(confirm):
         raise HTTPException(status_code=400, detail="需要确认删除")
 
 
+def _device_snapshot():
+    """设备语音链路的在线情况（概览页「设备」一栏用）。
+
+    只给连接数和丢弃计数：不读音频、不碰会话。`dropped_events` 是 SSE 队列满
+    时丢掉的提醒条数，非零说明有人收得比发得慢，值得看一眼。
+    """
+    sessions = len(device_sessions)
+    return {
+        "online": bool(sessions or _device_subscribers),
+        "sessions": sessions,          # 自建语音链路上在线的设备数（D96）
+        "channels": len(_device_subscribers),  # 回退栈（小智桥）的 SSE 订阅数
+        "dropped_events": dropped_events,
+    }
+
+
 def _stats_sync(space=None):
     """统计当前空间；`space` 为空时按默认空间（提醒循环等内部调用）。"""
     assistant_obj = space.assistant if space is not None else assistant
@@ -499,6 +514,7 @@ def _stats_sync(space=None):
         "due_today": due_today,
         "due_items": assistant_obj.items.get_due(days=REMINDER_DAYS),
         "due_tasks": assistant_obj.tasks.get_due(days=REMINDER_DAYS),
+        "device": _device_snapshot(),
         "runtime": _runtime_sync(
             space.dir if space is not None else DATA_DIR,
             space.print_dir if space is not None else PRINT_FILES_DIR,

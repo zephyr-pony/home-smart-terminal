@@ -142,7 +142,8 @@ pytest tests -q
 - 测试不需要 `.env`：`LLM` 的配置在实例化时校验，测试里用 `FakeLLM` / monkeypatch 注入。
 - 不要把时区写死（比如 `+08:00`）：CI 在 UTC 跑，涉及时刻的断言用「本机时区」倒推（见 `test_home_watch`）。
 - 手工诊断脚本在 `scripts/record_diagnostic.py`，不会被 pytest 收集。
-- 正确率基线在 `scripts/eval_accuracy.py`：43 条固定输入（含摄像头决策 2 条、周期提醒 4 条、软硬提醒 2 条、同义检索 2 条、提醒绑定 3 条）、真模型、每个用例独立内存库，
+- 正确率基线在 `scripts/eval_accuracy.py`：45 条固定输入（含摄像头决策 2 条、周期提醒 4 条、软硬提醒 2 条、同义检索 2 条、提醒绑定 3 条、
+  「再见」不改期、今天两件都要报）、真模型、每个用例独立内存库，
   卡类型/工具/库状态/关键事实而不是措辞。慢且有网络依赖，按需手动跑；
   已知问题的用例标 `known=True`，**不计入分母**（以前 `total` 把它算进去，才出现
   「41/43」和「41/41」两个分母）。**单次结果有 LLM 抖动**（2026-11-27 连跑四次：
@@ -511,6 +512,9 @@ pytest tests -q
   不要去 walk `work/`、`home/`（pip 包和模型几百 MB，走一遍很慢）。概览页「运行状态」用它。
 - 数据增长看三处：`core_mb`（库 + 思考日志）、`print_mb`（打印原件，按 `PRINT_KEEP_DAYS` 清）、
   `disk_free_gb`；备份在宿主机 `backups/`，容器里看不到。
+- `/api/stats` 的 `device` 是概览页「设备」一栏的数据源：`online`（自建语音链路有没有设备）、
+  `sessions`（在线终端数）、`channels`（回退栈 SSE 订阅数）、`dropped_events`（队列满丢掉的提醒）。
+  只读计数，不读音频也不碰会话；`online=false` 不代表坏，说明现在没人跟它说话。
 
 ### 提醒与 SSE
 

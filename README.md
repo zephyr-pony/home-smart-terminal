@@ -604,7 +604,7 @@ Web Push 也走同一个入口（见上一节）。
 │   ├── backup.py             # 数据备份 / 校验 / 恢复（见 docs/backup.md）
 │   ├── backup_docker.py      # 命名卷备份 / 恢复（容器里走 sqlite 热备）
 │   ├── doctor.py             # 启动前自检（配置 / 目录 / 端口 / 可选模块）
-│   ├── eval_accuracy.py      # 43 条固定评测集（真模型，不进 pytest；--json 存结果）
+│   ├── eval_accuracy.py      # 45 条固定评测集（真模型，不进 pytest；--json 存结果）
 │   ├── eval_compare.py       # 两次评测结果的对比（纯计算，有 pytest）
 │   ├── eval_diff.py          # 命令行对比：before.json after.json，有回归才退出 1
 │   ├── fake_camera_device.py # 假设备：无硬件验摄像头整条链

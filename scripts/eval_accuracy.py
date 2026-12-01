@@ -169,6 +169,20 @@ def seed_task_dated(assistant):
     assistant.tasks.add("取快递", TOMORROW.isoformat() + "T15:00:00")
 
 
+def seed_two_today(assistant):
+    """今天该报两件：一条准点提醒响过还没办，一条今天到期的软提醒。
+
+    2026-11-30 真机：问「今天有什么提醒」只报了软提醒那条，逾期的取快递不在
+    上下文里，模型只能说「就一件」。现在 `_soft_reminder_note` 两类都塞，这条
+    用例就是防它退回去。
+    """
+    assistant.tasks.add(
+        "取快递", (TODAY - timedelta(days=1)).isoformat() + "T15:00:00")
+    # 走真实的领取路径把状态置成 reminded（和后台提醒循环干的是同一件事）
+    assistant.tasks.claim_due_reminders(days=0, cooldown_hours=0, mode="timely")
+    assistant.tasks.add("交电费", TODAY.isoformat() + "T00:00:00", mode="soft")
+
+
 def seed_fact(assistant):
     assistant.clarifier.store.add_entity("property", "自己家")
     # 按真实写入路径落库的键：澄清会把「自己家」并进句子，模型存成
@@ -258,6 +272,15 @@ case("提醒：旧通知不乱改", "这条完成了", setup=seed_task_dated,
      bound_task=999999, type="chat",
      not_tools=("task_complete", "task_update", "task_postpone", "task_cancel"),
      check=_task_status("pending"), has=("不在",))
+# 「再见」不是改期：2026-11-30 真机，上一句问「要我帮你顺延到明天吗」，
+# 用户答「再见」，交电费就被改到了第二天。护栏现在没日期也没改期说法就拦下。
+case("提醒：说再见不改期", "好，知道了，再见", setup=seed_task_dated,
+     bound_task="latest", type="chat",
+     not_tools=("task_postpone", "task_update", "task_complete", "task_cancel"),
+     check=_task_due(TOMORROW.isoformat() + "T15:00:00"))
+# 问「今天有什么」要把两类都报出来：软提醒 + 已提醒未办的准点任务。
+case("提醒：今天两件都要报", "今天有什么提醒", setup=seed_two_today,
+     has=("取快递", "交电费"), context_ok=True)
 
 # ---------- 事实 ----------
 case("事实：存户号", "水费户号是12345678",

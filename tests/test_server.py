@@ -288,6 +288,29 @@ def test_stats_and_lists(monkeypatch):
     assert client.get("/api/entities", headers=headers).json()["entities"][0]["canonical_name"] == "自己家"
 
 
+def test_stats_reports_device_status(monkeypatch):
+    """概览页「设备」一栏：在线数、回退通道、丢弃事件都从 /api/stats 来。"""
+    monkeypatch.setattr(server, "API_TOKEN", "secret")
+    monkeypatch.setattr(server, "assistant", make_real_assistant())
+    monkeypatch.setattr(server, "device_sessions", set())
+    monkeypatch.setattr(server, "_device_subscribers", set())
+    monkeypatch.setattr(server, "dropped_events", 0)
+    client = TestClient(server.app)
+    headers = {"Authorization": "Bearer secret"}
+
+    device = client.get("/api/stats", headers=headers).json()["device"]
+    assert device == {
+        "online": False, "sessions": 0, "channels": 0, "dropped_events": 0,
+    }
+
+    server.device_sessions.add("session-1")
+    monkeypatch.setattr(server, "dropped_events", 2)
+    device = client.get("/api/stats", headers=headers).json()["device"]
+    assert device["online"] is True
+    assert device["sessions"] == 1
+    assert device["dropped_events"] == 2
+
+
 def test_task_complete_endpoint(monkeypatch):
     monkeypatch.setattr(server, "API_TOKEN", "secret")
     assistant = make_real_assistant()
