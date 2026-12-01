@@ -450,6 +450,9 @@ class DeviceSession:
         self._barge_cooldown_until = 0.0
         self._realtime = False
         self._fallback_ms = 0
+        # 本轮上行帧数：真机「唤醒之后一句话都不答」时，靠它分清是设备没送音频，
+        # 还是送了但 VAD/识别没成（2026-12-01 真机排查用，一行日志，很便宜）
+        self._rx_frames = 0
         self._ack_task = None
         # 上次唤醒应答的时刻（detect 时）；防止同一句「小马」再触发一次应答
         self._acked_at = 0.0
@@ -635,6 +638,9 @@ class DeviceSession:
         # 我们正在出声：realtime 下设备照样上行，但那些是我们自己播出来的声音
         # （AEC 之后的残余）。仍攒着——唤醒应答之后用户可能紧接着就说下一句；
         # 一轮结束时 `_after_turn` 会清掉，不会变成下一轮。同时拿它们判「喊停」。
+        self._rx_frames += 1
+        if self._rx_frames == 1:
+            print("⬆️ 上行音频开始（首帧）", flush=True)
         if self._playing:
             self._remember_audio(chunk)
             self._feed_barge_in(chunk)
@@ -888,6 +894,7 @@ class DeviceSession:
                 self._frames = []
                 self._dropped_frames = 0
                 self._fallback_ms = 0
+                self._rx_frames = 0
                 # AEC 开着时固件用 realtime：它一直上行、从不发 stop，
                 # 「说完了」得由我们判断（见 adapters/device_vad.py）
                 self._realtime = mode == "realtime"
@@ -1072,6 +1079,9 @@ class DeviceSession:
         if self._turn is not None and not self._turn.done():
             return
         self._frames = []
+        # 回待机的这一刻把本轮上行帧数报出来：0 = 设备根本没送音频（真机排查用）
+        print("💤 回待机（本轮上行 %d 帧）" % self._rx_frames, flush=True)
+        self._rx_frames = 0
         await self._send({
             "type": "session", "state": "idle", "session_id": self.session_id,
         })
