@@ -417,6 +417,9 @@ class DeviceSession:
         self._ack_task = None
         # 上次唤醒应答的时刻（detect 时）；防止同一句「小马」再触发一次应答
         self._acked_at = 0.0
+        # 这一轮的计时（首包日志用）：开始、识别完成
+        self._turn_t0 = 0.0
+        self._turn_asr_done = 0.0
         # 我们在出声（提醒播报）：这时设备上行的都是扬声器回声，不能收
         self._speaking = False
         # `_speak` 的嵌套层数（应答 + 一轮不会嵌套，但提醒里可能）
@@ -1065,6 +1068,9 @@ class DeviceSession:
 
     async def _run_turn(self):
         frames, self._frames = self._frames, []
+        # 这一轮从「VAD 判完」开始计时：首包日志用它算「说完到出声」
+        self._turn_t0 = time.monotonic()
+        self._turn_asr_done = 0.0
         text = self.stub_text
         heard = bool(frames) and self._transcribe is not None and not text
         if heard:
@@ -1075,6 +1081,7 @@ class DeviceSession:
             except Exception as exc:
                 self.log.warning("识别失败：%s", exc)
                 text = ""
+            self._turn_asr_done = time.monotonic()
         text = str(text or "").strip()
         if text and not _has_content(text):
             # 只有标点（「。」这种）：ASR 从噪声里挤出来的，别当成一句话去问模型
@@ -1340,6 +1347,14 @@ class DeviceSession:
             return
         if not state["started"]:
             state["started"] = True
+            # 逐轮首包耗时：验收清单里「说完到出声」靠它，D98 的优化也靠它前后对比
+            if self._turn_t0:
+                now = time.monotonic()
+                print("⏱ 首包 %.2fs（识别 %.2fs）" % (
+                    now - self._turn_t0,
+                    (self._turn_asr_done or now) - self._turn_t0,
+                ), flush=True)
+                self._turn_t0 = 0.0
             await self._send({
                 "type": "tts", "state": "start", "session_id": self.session_id,
             })
