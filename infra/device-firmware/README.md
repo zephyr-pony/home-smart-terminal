@@ -26,10 +26,30 @@ git checkout 92d400d          # 补丁就是在这个提交上生成的
 git apply /path/to/keepalive.patch
 git apply /path/to/dashboard.patch
 git apply /path/to/wakewords.patch      # 多唤醒词，改的是 scripts/，不动固件代码
+git apply /path/to/reconnect-audio.patch  # 2026-12-01 真机修的一轮（见下）
 # 板型、AEC、OTA、唤醒词的 menuconfig 见 docs/device-lichuang-s3.md
 idf.py build
 idf.py -p COM<x> flash
 ```
+
+`reconnect-audio.patch` **必须最后打**：它是在「keepalive + dashboard + wakewords 都打上」
+之后的状态上生成的，重连/待机/音频这三块的**最新**版本都在里面（前面几份补丁是更早的
+快照）。按上面顺序打完之后，`main/application.cc`、`main/application.h`、
+`main/protocols/protocol.h` 应与 2026-12-01 烧进设备的那份逐字节一致（当天的验证方法：
+干净树重打四份补丁，三个文件逐个比 sha256）。
+
+它修的是真机上四个问题：
+
+1. **重连链会断**：`ReconnectAudioChannel` 在非待机态直接 return，返回后没人再排定时器
+   ——撞上一次播报就永久不重连。现在非待机态也会续排；卡在「连接中」先退回待机再重连；
+   网络恢复时立刻重试（不等退避到 60 秒）。
+2. **半开连接**：通道开着但两分钟没有任何数据（服务端待机每 60 秒发一次 `session idle`）
+   就主动关掉重连，别等下次说话才发现发不出去。
+3. **音频静默丢帧**：`PushPacketToDecodeQueue` 默认 `wait=false`，解码队列（20 包 /
+   1.2 秒）一满就丢，听起来就是「跳字、少念一段」。改成阻塞收包（TCP 反压），
+   并在「不在播报态却收到音频」时打限流告警——那条是另一种丢字（开头几个字）。
+4. `Protocol::IsTimeout()` 从 protected 挪到 public，供上面第 2 条的看门狗调用。
+
 
 刷之前记得先整片备份：`esptool read-flash 0x0 0x1000000 backup.bin`
 （2026-11-26 的备份在 `D:\esp\flash-backup\lichuang-s3-2026-11-26.bin`）。
