@@ -2281,6 +2281,30 @@ def test_profile_suggestion_accept_writes_profile(monkeypatch):
     assert again.status_code == 409
 
 
+def test_profile_suggestion_accept_keeps_habit_kind(monkeypatch):
+    """采纳一条「看出来的习惯」要记住类别：以后不出现了才能自动退场。"""
+    monkeypatch.setattr(server, "API_TOKEN", "")
+    assistant = make_real_assistant()
+    monkeypatch.setattr(server, "assistant", assistant)
+    client = TestClient(server.app)
+    assistant.proposals.store.record_proposal(
+        "profile_set",
+        {"subject": "用户", "predicate": "常问提醒", "value": "频繁询问当天提醒",
+         "evidence": "今天有什么提醒？", "kind": "seen"},
+        "proposed", "来自对话提炼",
+    )
+    proposal_id = client.get("/api/profile/suggestions").json()["suggestions"][0]["id"]
+    assert client.post(
+        "/api/profile/suggestions/%d" % proposal_id, json={"action": "accept"}
+    ).status_code == 200
+
+    kind, seen = assistant.facts.conn.execute(
+        "SELECT profile_kind, last_seen FROM facts"
+    ).fetchone()
+    assert kind == "seen"
+    assert seen
+
+
 def test_profile_suggestion_dismiss_keeps_facts(monkeypatch):
     monkeypatch.setattr(server, "API_TOKEN", "")
     assistant = make_real_assistant()

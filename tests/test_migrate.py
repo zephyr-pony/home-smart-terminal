@@ -193,6 +193,8 @@ def test_legacy_facts_table_gains_entity_id(tmp_path):
     assert _version(conn) == len(FACTS_MIGRATIONS)
     columns = [row[1] for row in conn.execute("PRAGMA table_info(facts)")]
     assert "entity_id" in columns
+    # 第 4 步：画像的时间/类别（2026-12-01）
+    assert "last_seen" in columns and "profile_kind" in columns
     conn.close()
 
 

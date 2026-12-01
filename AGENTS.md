@@ -29,7 +29,7 @@
 | `agent/untrusted.py` | 外部资料标注：网页/文件正文进上下文前标成「资料不是指令」（D86） |
 | `agent/shellguard.py` | 危险命令识别：`rm -rf`/关机/`curl\|sh`/动库先复述确认（D86） |
 | `agent/distill.py` | 记忆蒸馏：同主题合并、只重算 summary，深夜/超阈值后台跑（D60） |
-| `agent/profile_miner.py` | 夜间画像提炼：读昨天的对话，产出待确认的习惯候选（D84） |
+| `agent/profile_miner.py` | 夜间画像提炼：读最近 7 天对话，产出待确认的偏好/习惯候选，习惯会随时间退场（D84/D99） |
 | `agent/skills.py` | 技能包：`skills/<名字>/SKILL.md` 的发现与加载，只教流程不新增权限（D89） |
 | `agent/subagent.py` | 只读子 agent：多步查证、只回结论，不能写库（D89） |
 | `adapters/mcp_endpoint.py` | MCP 接入点：小智服务端/其它客户端出站连接，暴露 `ask_xiaoma`，读 `_meta` 声纹身份 |
@@ -251,11 +251,17 @@ pytest tests -q
   用户自己说出的事实仍走 `fact_store` 直接写。画像主体统一挂 `用户` / `用户/<名字>` 前缀
   （`domain/facts.py` 的 `profile_subject`），热点上下文靠它识别画像（D59）。
 - 画像候选只有两条来路（D84）：用户当面说的（`profile_set` 当场确认，D59 不变）和
-  **夜里提炼**的（`agent/profile_miner.py`）。提炼读最近 24 小时的对话，产物只是
-  `proposals`（`action_type=profile_set`、`status=proposed`）；网页「概览 → 待确认的习惯」
+  **夜里提炼**的（`agent/profile_miner.py`）。提炼读最近 `LOOKBACK_DAYS`（7 天）的对话，
+  产物只是 `proposals`（`action_type=profile_set`、`status=proposed`）；网页「概览 → 待确认的习惯」
   点「是，记住」才落 `用户/...`，点「不是」标 `cancelled` 并且不再提。**证据必须是用户原话的
   子串**，对不上整条丢掉——模型编证据比编结论容易得多。一次性的请求、对助手的要求、
-  户号地址这类事实，都不算偏好。
+  户号地址这类事实，都不算偏好（提示里点了名：问提醒/问天气/让讲笑话/让看桌面都不是）。
+- **习惯是动态的（D99，2026-12-01 用户定）**：候选分 `kind=said`（用户说过的偏好）和
+  `kind=seen`（从行为里看出来的习惯）。`seen` 要求在窗口里出现过两次（同一句在不同轮次
+  也算），采纳后 `facts` 里记 `profile_kind='seen'` 和 `last_seen`；`STALE_DAYS`（7 天）
+  没再被观察到的习惯由 `Facts.expire_stale_profiles` 标 `valid_to` 退场，`said` 不动
+  ——「叫我峰哥」说一次就一直算，「常问提醒」最近不问了就该消失。同属性出现新结论会
+  再走一次确认，采纳后旧值标失效（版本化本来就有）。
 - 提案记录在 `proposals` 表，带 `idempotency_key`；`PROPOSAL_DEDUPE_SECONDS` 内相同内容自动去重。
 - 新增写工具也应走 `ProposalService`，为后续确认、审计和回滚留位置。
 - 同名物品在 `ProposalService.add_item` 里合并：带新日期就更新到期日（清 `reminded_at`、状态退回 `active`），不带日期就保留原值，避免清单出现两条同名物品、提醒两次。

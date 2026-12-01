@@ -259,3 +259,52 @@ def test_old_database_gets_entity_column(tmp_path):
     row = facts.list_all()[0]
     assert row["value"] == "蒙牛"
     assert row["entity_id"] is None
+
+# ---------- 画像的动态性（2026-12-01） ----------
+
+def _profile_row(facts, subject, predicate):
+    return facts.conn.execute(
+        "SELECT profile_kind, last_seen FROM facts "
+        "WHERE subject=? AND predicate=? AND valid_to IS NULL ORDER BY id DESC",
+        (subject, predicate),
+    ).fetchone()
+
+
+def test_profile_kind_and_last_seen_are_recorded():
+    """画像要分清「说过的偏好」和「看出来的习惯」，习惯带最近一次观察时间。"""
+    facts = Facts(":memory:")
+    facts.store("用户", "称呼", "叫峰哥", profile_kind="said")
+    kind, seen = _profile_row(facts, "用户", "称呼")
+    assert kind == "said"
+    assert seen            # 存的时候就记下时间
+
+    facts.store("用户", "常问提醒", "频繁问", profile_kind="seen")
+    kind, seen = _profile_row(facts, "用户", "常问提醒")
+    assert kind == "seen"
+    assert seen
+
+
+def test_stale_habit_expires_but_stated_preference_stays():
+    """习惯久了不出现就退场；说过的偏好不因为「没再提」而失效。"""
+    from datetime import datetime, timedelta
+
+    facts = Facts(":memory:")
+    old = (datetime.now() - timedelta(days=30)).isoformat()
+    facts.store("用户", "常问提醒", "频繁问", profile_kind="seen", last_seen=old)
+    facts.store("用户", "称呼", "叫峰哥", profile_kind="said", last_seen=old)
+
+    assert facts.expire_stale_profiles(days=7) == 1
+    predicates = [row["predicate"] for row in facts.search(subject="用户")]
+    assert predicates == ["称呼"]
+
+
+def test_touch_profile_keeps_a_habit_alive():
+    """又被观察到一次就刷新时间：7 天没到，不该判死。"""
+    from datetime import datetime, timedelta
+
+    facts = Facts(":memory:")
+    old = (datetime.now() - timedelta(days=6)).isoformat()
+    facts.store("用户", "常问提醒", "频繁问", profile_kind="seen", last_seen=old)
+
+    assert facts.touch_profile("用户", "常问提醒") == 1
+    assert facts.expire_stale_profiles(days=7) == 0

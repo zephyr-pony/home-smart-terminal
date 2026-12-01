@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from config import FACTS_DB_PATH
 from agent.synonyms import canonicalize, variants
@@ -16,7 +16,10 @@ from domain.migrate import add_column, ensure_schema
 _SPLIT_RE = re.compile(r"[\s,，。、;；:：/]+")
 
 # 库结构版本（见 domain/migrate.py）。1 = 原始 facts；2 = 挂实体的 entity_id；
-# 3 = entity_id 索引（必须等第 2 步在老库上补完列才能建）
+# 3 = entity_id 索引（必须等第 2 步在老库上补完列才能建）；
+# 4 = 画像的两个时间/类别字段：`last_seen`（最近一次被观察到）和 `profile_kind`
+#     （said = 用户说过的偏好，seen = 从行为里看出来的习惯）。习惯会随时间消退，
+#     说过的偏好不会——「叫我峰哥」说一次就一直算，「常问提醒」最近不问了就该退场。
 FACTS_MIGRATIONS = [
     [
         """
@@ -38,7 +41,14 @@ FACTS_MIGRATIONS = [
         "CREATE INDEX IF NOT EXISTS idx_facts_entity "
         "ON facts(entity_id, predicate)",
     ],
+    lambda conn: _add_profile_columns(conn),
 ]
+
+
+def _add_profile_columns(conn):
+    """第 4 步：画像的时间和类别（老库补列，重放安全）。"""
+    add_column(conn, "facts", "last_seen", "TEXT")
+    add_column(conn, "facts", "profile_kind", "TEXT")
 
 
 def _escape_like(text):
@@ -164,7 +174,8 @@ class Facts:
             )
 
     def store(self, subject, predicate, value, source=None,
-              valid_from=None, valid_to=None, entity_id=None):
+              valid_from=None, valid_to=None, entity_id=None,
+              profile_kind=None, last_seen=None):
         """存一条事实；同一「主体 + 属性」的旧值会被关闭而不是覆盖。
 
         为什么要留历史：户号、地址、型号都会变，直接覆盖之后「以前是多少」
@@ -174,6 +185,9 @@ class Facts:
         D66：能匹配到实体时把 `entity_id` 一起存下来（例如「饮水机」是
         「净水器」的别名），查别名时不必依赖文本是否完全一致；主体文字
         仍按用户原话保存，展示不变。
+
+        `profile_kind` 只给画像用：`said` = 用户说过的，`seen` = 看出来的习惯。
+        习惯靠 `last_seen` 判断还成不成立（见 `expire_stale_profiles`）。
         """
         subject = str(subject or "").strip()
         predicate = str(predicate or "").strip()
@@ -198,6 +212,13 @@ class Facts:
 
             if active and active[0][1] == value:
                 # 值没变：沿用现有记录，不制造历史噪音（重复说同一件事很常见）
+                if profile_kind:
+                    # 习惯又被观察到：刷新 last_seen，别让它因为「旧」而过期
+                    self.conn.execute(
+                        "UPDATE facts SET last_seen=?, profile_kind=? WHERE id=?",
+                        (ts, profile_kind, active[0][0]),
+                    )
+                    self.conn.commit()
                 return self._one(active[0][0], replaced=[])
 
             replaced = [row[1] for row in active if row[1] != value]
@@ -211,9 +232,10 @@ class Facts:
             cur = self.conn.execute(
                 "INSERT INTO facts "
                 "(subject, predicate, value, source, valid_from, valid_to, "
-                " created_at, entity_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (subject, predicate, value, source, start, valid_to, ts, entity_id),
+                " created_at, entity_id, last_seen, profile_kind) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (subject, predicate, value, source, start, valid_to, ts, entity_id,
+                 last_seen or (ts if profile_kind else None), profile_kind),
             )
             self.conn.commit()
             fact_id = cur.lastrowid
@@ -239,6 +261,37 @@ class Facts:
         result = self._row_to_dict(row)
         result["replaced"] = replaced
         return result
+
+    def touch_profile(self, subject, predicate, now=None):
+        """画像又被观察到一次：刷新 last_seen（习惯靠它判断还成不成立）。"""
+        ts = (now or datetime.now()).isoformat()
+        with self._lock:
+            cur = self.conn.execute(
+                "UPDATE facts SET last_seen=? WHERE subject=? AND predicate=? "
+                "AND valid_to IS NULL",
+                (ts, str(subject or "").strip(), str(predicate or "").strip()),
+            )
+            self.conn.commit()
+            return cur.rowcount
+
+    def expire_stale_profiles(self, days=14, now=None):
+        """超过 days 天没再被观察到的「习惯」标失效；说过的偏好不动。
+
+        为什么要分两类：用户说一次「叫我峰哥」，之后不提也确实还成立；
+        「常问提醒」是夜里从行为里看出来的，最近都不问了就该从上下文里退场，
+        而不是永远拿一个旧结论去套他。
+        """
+        now = now or datetime.now()
+        cutoff = (now - timedelta(days=max(1, int(days)))).isoformat()
+        with self._lock:
+            cur = self.conn.execute(
+                "UPDATE facts SET valid_to=? WHERE profile_kind='seen' "
+                "AND valid_to IS NULL "
+                "AND COALESCE(last_seen, valid_from, created_at) < ?",
+                (now.isoformat(), cutoff),
+            )
+            self.conn.commit()
+            return cur.rowcount
 
     def search(self, query=None, subject=None, predicate=None, n_results=10,
                include_history=False, entity_id=None):

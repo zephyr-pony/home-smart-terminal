@@ -392,11 +392,14 @@ class ProposalService:
         """
         self._record("profile_set", payload, "proposed", note)
 
-    def store_profile(self, subject, predicate, value, evidence=""):
+    def store_profile(self, subject, predicate, value, evidence="", kind="said"):
         """画像写入：只应由「用户确认过的推断」调用。
 
         action_type 用 profile_set 而不是 fact_store，审计里才分得清
         「用户说的」和「模型猜的」——后者正是 D59 要盯住的东西。
+
+        `kind` 区分说过的偏好（said）和看出来的习惯（seen）：习惯会随时间
+        消退（`Facts.expire_stale_profiles`），说过的偏好不会。
         """
         if self.facts is None:
             return "画像模块未启用"
@@ -422,6 +425,7 @@ class ProposalService:
                 payload["predicate"],
                 payload["value"],
                 source,
+                profile_kind="seen" if str(kind).strip().lower() == "seen" else "said",
             )
         except ValueError as exc:
             self._record("profile_set", payload, "rejected", str(exc), key)

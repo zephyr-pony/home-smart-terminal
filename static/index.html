@@ -734,7 +734,7 @@ html, body {
         <div id="stat-detail" class="muted stat-detail"></div>
         <div id="profile-block" class="hidden">
           <h3 class="section-title">待确认的习惯</h3>
-          <div class="muted stat-detail">夜里从白天的对话里看出来的，你没点头就不算数。</div>
+          <div class="muted stat-detail">夜里从白天的对话里看出来的，你没点头就不算数。看出来的习惯最近不再出现会自动失效。</div>
           <div id="profile-list" class="list"></div>
         </div>
         <h3 class="section-title">到期提醒</h3>
@@ -1796,7 +1796,10 @@ html, body {
         var whose = subject.indexOf('用户/') === 0
           ? (esc(subject.slice(3)) + ' · ')
           : '';
-        return '<div class="list-row">' +
+        // 看出来的习惯会随时间退场（D84 之后），卡片上标一下，用户好判断
+        var kindTag = String(item.kind || '') === 'seen'
+          ? '<span class="tag">习惯</span> ' : '';
+        return '<div class="list-row">' + kindTag +
           '<b>' + whose + esc(item.predicate) + '</b>：' + esc(item.value) +
           (item.evidence ? '<div class="meta">原话：' + esc(item.evidence) + '</div>' : '') +
           '<div class="row-actions">' +

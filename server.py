@@ -1161,9 +1161,13 @@ async def _nightly_maintenance(now=None):
     try:
         result = await asyncio.to_thread(profile_miner.run, now)
         _save_last_distill(now, _MINE_STATE)
-        print("🧭 画像提炼：%d 句对话，%d 条候选，跳过 %d 条" % (
+        print("🧭 画像提炼：%d 句对话，%d 条候选，跳过 %d 条，%d 条习惯退场" % (
             result["turns"], result["candidates"], result["skipped"],
+            result.get("expired", 0),
         ), flush=True)
+        if result["candidates"] or result.get("expired"):
+            # 画像变了（新候选不影响上下文，但习惯退场会），下一轮重建快照（D58）
+            assistant.invalidate_hot_context()
     except Exception:
         traceback.print_exc()
 
@@ -2460,6 +2464,7 @@ async def api_profile_suggestions(limit: int = 20,
             "predicate": predicate,
             "value": value,
             "evidence": str(payload.get("evidence") or ""),
+            "kind": str(payload.get("kind") or ""),
             "created_at": row.get("created_at"),
         })
         if len(items) >= max(1, min(int(limit), 50)):
@@ -2493,9 +2498,13 @@ async def api_profile_decide(proposal_id: int, req: ProfileDecision,
         raise HTTPException(status_code=400, detail="这条提议缺属性或结论")
     evidence = str(payload.get("evidence") or "").strip()
     source = "对话提炼" + ("：%s" % evidence[:60] if evidence else "")
+    kind = str(payload.get("kind") or "said").strip().lower()
     try:
         fact = await asyncio.to_thread(
-            space.assistant.facts.store, subject, predicate, value, source
+            lambda: space.assistant.facts.store(
+                subject, predicate, value, source,
+                profile_kind="seen" if kind == "seen" else "said",
+            )
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail="无法保存画像：%s" % exc)

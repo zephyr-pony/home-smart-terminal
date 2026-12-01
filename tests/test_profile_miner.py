@@ -39,6 +39,7 @@ def make_miner(payload, lines=None):
         "今天好冷啊，手脚都是凉的",
         "把空调调到 24 度吧",
         "我不吃辣，别放辣椒",
+        "我做菜都不放辣",
     ])
     store = AgentStore(":memory:")
     facts = Facts(":memory:")
@@ -192,6 +193,122 @@ def test_skips_duplicate_candidate():
 
     assert again["candidates"] == 0
     assert len(store.list_proposals(10)) == 1
+
+
+def test_repeat_within_one_day_is_kept():
+    """同一晚说了两遍也算习惯：判定按滑动窗口，最近不出现才退场。"""
+    dialogue = DialogueStore(":memory:", enabled=True)
+    _turns(dialogue, ["今天有什么提醒？", "今天有什么提醒？", "今天有什么提醒？"])
+    store = AgentStore(":memory:")
+    miner = ProfileMiner(
+        dialogue, SimpleProposals(store, Facts(":memory:")),
+        FakeLLM([{
+            "kind": "seen", "predicate": "常问提醒",
+            "value": "频繁询问当天有什么提醒",
+            "evidence": ["今天有什么提醒？"],
+        }]),
+    )
+
+    result = miner.run()
+
+    assert result["candidates"] == 1
+    assert store.list_proposals(10)[0]["payload"]["kind"] == "seen"
+
+
+def test_habit_with_one_mention_is_dropped():
+    """只出现一次的「习惯」不成立（证据只有一句，就没有第二句可对上）。"""
+    miner, store, _facts = make_miner([
+        {"kind": "seen", "predicate": "爱听笑话", "value": "会连续多次要求讲笑话",
+         "evidence": "我不吃辣"},
+    ])
+
+    result = miner.run()
+
+    assert result["candidates"] == 0
+    assert result["skipped"] == 1
+
+
+def test_stated_preference_needs_one_evidence():
+    """明确说过的偏好一条证据就够，不要求重复。"""
+    miner, store, _facts = make_miner([
+        {"kind": "said", "predicate": "称呼", "value": "希望被叫老王",
+         "evidence": "我不吃辣"},
+    ])
+
+    assert miner.run()["candidates"] == 1
+
+
+def test_one_made_up_evidence_drops_the_whole_candidate():
+    """两条证据里有一条编的：整条丢掉，不退化成「有一条对得上就算」。"""
+    miner, store, _facts = make_miner([
+        {"kind": "seen", "predicate": "怕冷", "value": "经常觉得冷",
+         "evidence": ["我不吃辣", "你们家冬天从来不关暖气"]},
+    ])
+
+    assert miner.run()["candidates"] == 0
+    assert store.list_proposals(10) == []
+
+
+def test_known_habit_is_touched_instead_of_reproposed():
+    """已经采纳的习惯又被看到：不重复提，但要刷新 last_seen，别让它在第 7 天过期。"""
+    miner, store, facts = make_miner([
+        {"kind": "seen", "predicate": "口味", "value": "不吃辣",
+         "evidence": ["我不吃辣", "我做菜都不放辣"]},
+    ])
+    facts.store("用户", "口味", "不吃辣", profile_kind="seen",
+                last_seen=(datetime.now() - timedelta(days=6)).isoformat())
+
+    result = miner.run()
+
+    assert result["candidates"] == 0
+    assert store.list_proposals(10) == []
+    fresh = mining_last_seen(facts, "用户", "口味")
+    assert fresh > (datetime.now() - timedelta(days=1)).isoformat()
+
+
+def test_changed_habit_is_proposed_again():
+    """习惯变了（同属性不同结论）要再提一次，采纳后旧值标失效。"""
+    miner, store, facts = make_miner([
+        {"kind": "seen", "predicate": "口味", "value": "现在能吃一点辣",
+         "evidence": ["我不吃辣", "我做菜都不放辣"]},
+    ])
+    facts.store("用户", "口味", "一点辣都不吃", profile_kind="seen")
+
+    result = miner.run()
+
+    assert result["candidates"] == 1
+    payload = store.list_proposals(10)[0]["payload"]
+    assert payload["value"] == "现在能吃一点辣"
+
+
+def test_stale_habit_expires_but_stated_preference_stays():
+    """看出来的习惯久了不来就退场；说过的偏好（称呼）不动。"""
+    miner, store, facts = make_miner([
+        {"kind": "said", "predicate": "口味", "value": "不吃辣",
+         "evidence": "我不吃辣"},
+    ])
+    old = (datetime.now() - timedelta(days=9)).isoformat()
+    facts.store("用户", "常问提醒", "频繁询问当天有什么提醒",
+                profile_kind="seen", last_seen=old)
+    facts.store("用户", "称呼", "叫峰哥", profile_kind="said", last_seen=old)
+
+    result = miner.run()
+
+    assert result["expired"] == 1
+    subjects = [
+        row["predicate"] for row in facts.search(subject="用户", n_results=10)
+    ]
+    assert "常问提醒" not in subjects
+    assert "称呼" in subjects
+
+
+def mining_last_seen(facts, subject, predicate):
+    row = facts.conn.execute(
+        "SELECT last_seen FROM facts WHERE subject=? AND predicate=? "
+        "AND valid_to IS NULL ORDER BY id DESC",
+        (subject, predicate),
+    ).fetchone()
+    return str(row[0] or "") if row else ""
 
 
 def test_tolerates_model_chatter_and_code_fence():
