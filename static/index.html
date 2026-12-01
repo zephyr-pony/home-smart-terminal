@@ -268,6 +268,13 @@ html, body {
 .printer-line .printer-dot.on { background: #3fa45b; }
 .printer-line .printer-dot.off { background: #d2665a; }
 .row-actions { display: flex; gap: 8px; margin-top: 8px; }
+/* 终端位置（D100）：房间输入框和保存按钮排在一行 */
+.room-input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 8px;
+  background: var(--input-bg); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-family: inherit; font-size: 13px;
+}
 .small-btn {
   padding: 5px 10px; border: 1px solid var(--border);
   border-radius: var(--radius-sm); background: var(--surface-alt);
@@ -1748,7 +1755,7 @@ html, body {
           (rt.disk_total_gb || 0) + ' GB';
       }
 
-      // 设备（D96）：语音终端连没连上。丢过事件说明有接收端太慢，顺手报出来
+      // 设备（D96/D100）：语音终端连没连上、在哪间屋。丢过事件说明接收端太慢，顺手报出来
       var dev = d.device || {};
       if (deviceInfo) {
         var deviceParts = ['语音终端：' + (dev.online ? '在线' : '离线')];
@@ -1757,7 +1764,25 @@ html, body {
         if (dev.dropped_events) {
           deviceParts.push('已丢弃 ' + dev.dropped_events + ' 条事件（接收端太慢）');
         }
-        deviceInfo.textContent = deviceParts.join(' · ');
+        // 位置表：晚间兜底的软提醒只念「卧室」那台，房间就在这里设
+        var deviceRows = (dev.devices || []).map(function(row) {
+          var id = esc(row.device_id);
+          var seen = row.last_seen
+            ? ' · 最近 ' + esc(String(row.last_seen).slice(5, 16).replace('T', ' '))
+            : '';
+          return '<div class="list-row device-row"><div>' +
+            '<b>' + esc(row.room || '未设房间') + '</b> ' +
+            '<span class="tag">' + (row.online ? '在线' : '离线') + '</span>' +
+            '<div class="meta">' + id + seen + '</div></div>' +
+            '<div class="row-actions">' +
+            '<input class="room-input" data-device="' + id + '" value="' +
+              esc(row.room || '') + '" placeholder="房间，如卧室">' +
+            '<button class="small-btn" data-room-save="' + id +
+              '" type="button">保存</button>' +
+            '</div></div>';
+        }).join('');
+        deviceInfo.innerHTML = '<div>' + esc(deviceParts.join(' · ')) + '</div>' +
+          deviceRows;
       }
 
       var rows = [];
@@ -2647,6 +2672,27 @@ html, body {
     profileList.addEventListener('click', function(e) {
       var btn = e.target.closest ? e.target.closest('button[data-profile]') : null;
       if (btn) decideProfile(btn);
+    });
+  }
+  // 设备位置（D100）：给一台终端设房间，晚间兜底的软提醒就念这台
+  if (deviceInfo) {
+    deviceInfo.addEventListener('click', function(e) {
+      var btn = e.target.closest ? e.target.closest('button[data-room-save]') : null;
+      if (!btn) return;
+      var input = btn.parentNode.querySelector('input.room-input');
+      if (!input) return;
+      var id = btn.getAttribute('data-room-save');
+      btn.disabled = true;
+      apiFetch('/api/devices/' + encodeURIComponent(id), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: input.value.trim() })
+      }).then(function() {
+        loadOverview();
+      }).catch(function(err) {
+        btn.disabled = false;
+        alert('保存失败：' + requestErrorText(err));
+      });
     });
   }
 

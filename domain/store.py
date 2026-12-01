@@ -16,7 +16,8 @@ from domain.migrate import add_column, ensure_schema
 _JUNK_RE = re.compile(r"[\s，。！？、,.!?~～…]+")
 
 # 库结构版本（见 domain/migrate.py）。1 = 实体/待澄清/提案/设备事件；
-# 2 = 待澄清动作的 action_type（两阶段提交的载荷类型）；3 = payload
+# 2 = 待澄清动作的 action_type（两阶段提交的载荷类型）；3 = payload；
+# 4 = 终端位置表（device_id → 房间）：多终端时提醒要知道「哪间屋」「哪台在卧室」。
 AGENT_MIGRATIONS = [
     [
         """
@@ -68,6 +69,17 @@ AGENT_MIGRATIONS = [
     ],
     lambda conn: add_column(conn, "pending_actions", "action_type", "TEXT"),
     lambda conn: add_column(conn, "pending_actions", "payload", "TEXT"),
+    [
+        """
+        CREATE TABLE IF NOT EXISTS devices (
+            device_id TEXT PRIMARY KEY,
+            room TEXT DEFAULT '',
+            name TEXT DEFAULT '',
+            updated_at TEXT,
+            last_seen TEXT
+        )
+        """,
+    ],
 ]
 
 
@@ -423,6 +435,77 @@ class AgentStore:
                 (kind, entity_id, str(value)),
             )
             self.conn.commit()
+
+    # ---------- 终端位置（多终端，2026-12-01） ----------
+
+    def set_device(self, device_id, room=None, name=None, now=None):
+        """登记一台终端的位置/名字；只改传进来的字段。
+
+        `device_id` 是固件报的 MAC（`Device-Id` 头），换板子就是新的一行。
+        房间名是自由文本（「客厅」「主卧」），服务端只按它做提醒分流（D100）。
+        """
+        device_id = str(device_id or "").strip()
+        if not device_id:
+            raise ValueError("device_id 不能为空")
+        ts = (now or datetime.now()).isoformat()
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO devices (device_id, room, name, updated_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET "
+                "room=COALESCE(?, room), name=COALESCE(?, name), updated_at=?",
+                (device_id, room or "", name or "", ts,
+                 None if room is None else str(room).strip(),
+                 None if name is None else str(name).strip(),
+                 ts),
+            )
+            self.conn.commit()
+        return self.get_device(device_id)
+
+    def get_device(self, device_id):
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT device_id, room, name, updated_at, last_seen FROM devices "
+                "WHERE device_id=?",
+                (str(device_id or "").strip(),),
+            ).fetchone()
+        return self._device_row(row)
+
+    def list_devices(self):
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT device_id, room, name, updated_at, last_seen FROM devices "
+                "ORDER BY room, device_id"
+            ).fetchall()
+        return [self._device_row(row) for row in rows]
+
+    def touch_device(self, device_id, now=None):
+        """设备连上来时记一笔「见过」；没登记过的先建一行空房间。"""
+        device_id = str(device_id or "").strip()
+        if not device_id:
+            return None
+        ts = (now or datetime.now()).isoformat()
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO devices (device_id, room, name, last_seen) "
+                "VALUES (?, '', '', ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET last_seen=excluded.last_seen",
+                (device_id, ts),
+            )
+            self.conn.commit()
+        return self.get_device(device_id)
+
+    @staticmethod
+    def _device_row(row):
+        if not row:
+            return None
+        return {
+            "device_id": row[0],
+            "room": row[1] or "",
+            "name": row[2] or "",
+            "updated_at": row[3],
+            "last_seen": row[4],
+        }
 
     def close(self):
         with self._lock:

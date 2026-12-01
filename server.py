@@ -80,6 +80,7 @@ from config import (
     REMINDER_INTERVAL_SECONDS,
     SERVER_HOST,
     SERVER_PORT,
+    SOFT_FALLBACK_ROOM,
     SOFT_REMINDER_LAST_HOUR,
     SOFT_REMINDER_LAST_MINUTE,
     SPEAKERS_DB_PATH,
@@ -469,13 +470,30 @@ def _device_snapshot():
 
     只给连接数和丢弃计数：不读音频、不碰会话。`dropped_events` 是 SSE 队列满
     时丢掉的提醒条数，非零说明有人收得比发得慢，值得看一眼。
+
+    多终端（D100）：顺手带上位置表，网页上能直接看到「客厅 / 卧室」和在不在线。
     """
     sessions = len(device_sessions)
+    online_ids = {
+        str(getattr(session, "device_id", "") or "") for session in device_sessions
+    }
+    rooms = []
+    devices = []
+    try:
+        store = assistant.clarifier.store
+        devices = store.list_devices()
+        for row in devices:
+            row["online"] = row.get("device_id") in online_ids
+        rooms = [row.get("room") for row in devices if row.get("room")]
+    except Exception:
+        devices = []
     return {
         "online": bool(sessions or _device_subscribers),
         "sessions": sessions,          # 自建语音链路上在线的设备数（D96）
         "channels": len(_device_subscribers),  # 回退栈（小智桥）的 SSE 订阅数
         "dropped_events": dropped_events,
+        "rooms": rooms,                # 在线终端登记过的房间
+        "devices": devices,            # 位置表（含离线过的）
     }
 
 
@@ -851,7 +869,7 @@ async def _send_push(text, event, title=None):
     return sent, removed, failed
 
 
-async def _notify(text, event):
+async def _notify(text, event, rooms=None):
     """多端投递：设备、网页、Web Push 各发一条（D91）。
 
     设备常连不代表人在家——它在客厅等着，你人在外面。以前「同一提醒只走一条」，
@@ -862,6 +880,10 @@ async def _notify(text, event):
     - 网页同时拿到这条（看板浮一条、聊天里留一条），但**设备已经念了这一轮就不给
       mp3**，免得同一句话在客厅响两遍；设备不在线时网页接过出声这活，和以前一致；
     - 手机推给所有有效订阅，不看设备在不在。
+
+    `rooms` 只筛**设备**这一路（多终端，D100）：晚间兜底的软提醒只念卧室那台，
+    其余（硬提醒、门口事件）不传，所有在线终端都念。指定的房间没有在线终端时
+    退回「全部在线终端」，宁可多念一间，也别让提醒没人听见。
 
     「同一条提醒只发一次」的去重仍由 `claim_due_reminders` 的 `reminded_at` 负责，
     多端只改变「发给几个出口」，不会变成每轮都弹。
@@ -875,8 +897,20 @@ async def _notify(text, event):
     reminder_task_title = task.get("title") or ""
     reminder_item_id = item.get("id") or 0
     reminder_item_name = item.get("name") or ""
+    targets = list(device_sessions)
+    wanted = {str(room).strip() for room in (rooms or ()) if str(room or "").strip()}
+    if wanted and targets:
+        picked = [
+            session for session in targets
+            if str(getattr(session, "room", "") or "").strip() in wanted
+        ]
+        if picked:
+            targets = picked
+        else:
+            print("🔔 %s 没有在线终端，改在所有终端播报" % "/".join(sorted(wanted)),
+                  flush=True)
     spoke_on_device = False
-    for session in list(device_sessions):
+    for session in targets:
         try:
             await session.speak_reminder(
                 text,
@@ -956,6 +990,9 @@ async def _scan_once(now=None):
         )
         fresh_tasks = list(fresh_tasks) + list(fresh_soft)
     delivered = 0
+    # 晚间兜底只念卧室（D100）：这时候人一般在卧室，客厅那台念了也是给空屋子听。
+    # 物品到期和 soft 任务都算「白天没说、晚上补一句」，硬提醒（timely）不筛房间。
+    fallback_rooms = (SOFT_FALLBACK_ROOM,) if SOFT_FALLBACK_ROOM else None
     compose = getattr(assistant, "reminder_sentence", None)
     for item in fresh_items:
         fallback = _reminder_text(item)
@@ -969,7 +1006,7 @@ async def _scan_once(now=None):
             "type": "reminder",
             "item": item,
             "tag": "item-%s" % item.get("id", ""),
-        })
+        }, rooms=fallback_rooms)
         delivered += 1
     for task in fresh_tasks:
         soft = task.get("mode") == "soft"
@@ -984,7 +1021,7 @@ async def _scan_once(now=None):
             "type": "reminder",
             "task": task,
             "tag": "task-%s" % task.get("id", ""),
-        })
+        }, rooms=fallback_rooms if soft else None)
         delivered += 1
     return delivered
 
@@ -2036,11 +2073,20 @@ async def device_voice_ws(websocket: WebSocket):
         if word.strip()
     ]
 
+    # 终端位置（D100）：连上来先记一笔，再把房间交给会话——晚间兜底的软提醒
+    # 只念卧室那台。没登记过的先建一行空房间，网页「设备」里可以直接填。
+    room = ""
+    try:
+        device_row = assistant.clarifier.store.touch_device(device_id)
+        room = str((device_row or {}).get("room") or "")
+    except Exception as exc:
+        print("⚠️ 终端登记失败（%s）：%s" % (device_id or "?", exc), flush=True)
+
     session = DeviceSession(
         websocket, ask, client_id=client_id, stub_text=DEVICE_STUB_TEXT,
         transcribe=transcribe, speak_audio=speak_audio,
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
-        endpointer=endpointer, barge_in=barge_in,
+        endpointer=endpointer, barge_in=barge_in, room=room,
         identify=identify, enroll=enroll,
         stream_reply=DEVICE_STREAM_REPLY,
         vision={
@@ -2436,6 +2482,53 @@ async def api_speaker_delete(name: str, space: Space = Depends(current_space),
     if not removed:
         raise HTTPException(status_code=404, detail="没有这个人的声纹")
     return {"ok": True, "removed": True, "name": name}
+
+
+class DeviceUpdate(BaseModel):
+    room: str = Field(default="", max_length=20)
+    name: str = Field(default="", max_length=30)
+
+
+@app.get("/api/devices")
+async def api_devices(space: Space = Depends(current_space),
+                      _auth=Depends(require_api_token)):
+    """终端位置表（D100）：哪台在哪间屋、在不在线。
+
+    设备语音入口只跑默认空间，别的空间返回空表（以后接自己的设备再按空间存）。
+    """
+    if space.id != DEFAULT_SPACE_ID:
+        return {"ok": True, "space_id": space.id, "devices": []}
+    store = space.assistant.clarifier.store
+    rows = await asyncio.to_thread(store.list_devices)
+    online = {
+        getattr(session, "device_id", "") for session in device_sessions
+    }
+    for row in rows:
+        row["online"] = row.get("device_id") in online
+    return {"ok": True, "space_id": space.id, "devices": rows}
+
+
+@app.put("/api/devices/{device_id}")
+async def api_device_update(device_id: str, req: DeviceUpdate,
+                            space: Space = Depends(current_space),
+                            _auth=Depends(require_api_token)):
+    """给一台终端设房间/名字，之后提醒按房间分流（D100）。
+
+    在线的会话立刻换房间，不用等它重连；下一轮投递就按新房间算。
+    """
+    if space.id != DEFAULT_SPACE_ID:
+        raise HTTPException(status_code=400, detail="设备位置只服务默认空间")
+    device_id = (device_id or "").strip()
+    if not device_id:
+        raise HTTPException(status_code=400, detail="device_id 不能为空")
+    store = space.assistant.clarifier.store
+    room = (req.room or "").strip()
+    name = (req.name or "").strip()
+    row = await asyncio.to_thread(store.set_device, device_id, room, name)
+    for session in device_sessions:
+        if getattr(session, "device_id", "") == device_id:
+            session.room = room
+    return {"ok": True, "device": row}
 
 
 class ProfileDecision(BaseModel):

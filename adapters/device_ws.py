@@ -80,6 +80,12 @@ EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 # 唤醒应答的防重复窗口：detect 时已经答过「在呢」，紧接着转成一轮的「小马」
 # 别再答一遍（第二次应答会把用户下一句的开头盖掉）
 WAKE_ACK_REPEAT_SECONDS = 5
+# 多终端抢答（D100）：几台终端听到同一句唤醒词时只让第一台应答，其他同步闭嘴。
+# 窗口只覆盖「同一句话」——2 秒后再报唤醒的是另一次搭话，不该被压下去。
+WAKE_ARBITRATION_SECONDS = 2.0
+# 被压下去的那台，这段时间内的第一轮直接丢掉（说完了也不答）。超过这个时间
+# 还没开口，说明人不在它跟前，恢复正常——别让它从此变成聋子。
+WAKE_MUTE_SECONDS = 8.0
 # 提醒播完之后，下一轮对话把「刚提醒的是哪条任务」带上（和网页点通知的绑定一致，
 # 网页那边是 10 分钟）。人一般听完就回一句「完成了」；过期就不猜了。
 REMINDER_BIND_SECONDS = 10 * 60
@@ -90,6 +96,36 @@ MCP_TIMEOUT_SECONDS = 8
 DEVICE_TOOL_TIMEOUT_SECONDS = 45
 
 _SENTENCE_RE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
+
+# 全进程一份：哪台终端抢到了这次唤醒（D100）。
+# 所有 DeviceSession 跑在同一个事件循环里，但读写仍加锁——测试和多 worker
+# 部署时不会因为「读一半被改」出现两台同时应答。
+_wake_claim_lock = threading.Lock()
+_wake_claim = {"session": "", "at": 0.0}
+
+
+def claim_wake(session_id, now=None):
+    """这台终端该不该应答这次唤醒。True = 它抢到了（或没人抢）。
+
+    判据只看「2 秒内有没有别的会话先报过唤醒」：设备报的是同一句话，谁先到
+    谁答；后到的闭嘴。不做音量/距离判断——设备不上报这些，猜反而会答错房间。
+    """
+    now = now or time.monotonic()
+    with _wake_claim_lock:
+        if (_wake_claim["session"]
+                and _wake_claim["session"] != session_id
+                and now - _wake_claim["at"] < WAKE_ARBITRATION_SECONDS):
+            return False
+        _wake_claim["session"] = session_id
+        _wake_claim["at"] = now
+        return True
+
+
+def reset_wake_claim():
+    """测试用：清掉抢答状态。"""
+    with _wake_claim_lock:
+        _wake_claim["session"] = ""
+        _wake_claim["at"] = 0.0
 # 设备工具名带点（`self.camera.take_photo`），OpenAI 的 function name 只认
 # `[a-zA-Z0-9_-]`；上游小智也是把点换成下划线再给模型的。
 _TOOL_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
@@ -373,7 +409,7 @@ class DeviceSession:
                  stub_text="", transcribe=None, speak_audio=None,
                  wake_words=(), wake_ack="", endpointer=None, barge_in=None,
                  identify=None, enroll=None, vision=None, stream_reply=True,
-                 log=None):
+                 room="", log=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -417,6 +453,8 @@ class DeviceSession:
         self._ack_task = None
         # 上次唤醒应答的时刻（detect 时）；防止同一句「小马」再触发一次应答
         self._acked_at = 0.0
+        # 抢答输了：到这个时刻之前的这一轮直接丢掉（D100）
+        self._skip_turn_until = 0.0
         # 这一轮的计时（首包日志用）：开始、识别完成
         self._turn_t0 = 0.0
         self._turn_asr_done = 0.0
@@ -430,6 +468,8 @@ class DeviceSession:
         self._audio_slots = None
         self.session_id = ""
         self.device_id = ""
+        # 这台终端在哪间屋（多终端，D100）：由服务端按位置表填，提醒分流用
+        self.room = str(room or "").strip()
         # 固件的 hello 里没有 device_id，身份在 Device-Id 头里（server 把它拼成
         # "device:<id>" 传进来）；不从这儿取，日志里永远是 "device=?"。
         if self.client_id.startswith("device:"):
@@ -857,7 +897,13 @@ class DeviceSession:
             elif state == "detect":
                 # 唤醒词：设备在说「我醒了」，紧接着会发 start 开始收话。
                 # 这里不能起一轮（马上会被 start 取消），只回应答。
-                self._start_wake_ack(heard)
+                if claim_wake(self.device_id or self.session_id):
+                    self._start_wake_ack(heard)
+                else:
+                    # 同一句话另一台先答了：不应答、不乱看，把这一轮让出去（D100）
+                    self._skip_turn_until = time.monotonic() + WAKE_MUTE_SECONDS
+                    print("🤫 唤醒抢答：%s 先应答，这台先闭嘴" % (
+                        self.session_id[:8],), flush=True)
             elif state == "stop":
                 # auto / manual 模式下设备自己判「说完了」
                 self._start_turn()
@@ -1068,6 +1114,18 @@ class DeviceSession:
 
     async def _run_turn(self):
         frames, self._frames = self._frames, []
+        # 抢答输给别的房间那台：这一轮（同一句话）不出声，直接回待机（D100）。
+        # 只吞「唤醒后紧接的那一轮」，超过窗口的不受影响，免得它变成聋子。
+        if self._skip_turn_until and time.monotonic() < self._skip_turn_until:
+            self._skip_turn_until = 0.0
+            if self._endpointer is not None:
+                self._endpointer.reset()
+            print("🤫 这一轮让给先应答的那台（%d 帧不回）" % len(frames), flush=True)
+            await self._send({
+                "type": "session", "state": "idle",
+                "session_id": self.session_id,
+            })
+            return
         # 这一轮从「VAD 判完」开始计时：首包日志用它算「说完到出声」
         self._turn_t0 = time.monotonic()
         self._turn_asr_done = 0.0

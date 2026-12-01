@@ -20,3 +20,6 @@ def _no_home_gateway(monkeypatch):
     # 对话记录（D84）同理：默认不建库、不记；要测记录行为的用例自己传
     # DialogueStore(":memory:", enabled=True)
     monkeypatch.setattr("domain.dialogue.DIALOGUE_ENABLED", 0)
+    # 唤醒抢答是进程级的（D100）：不重置的话，上一个用例的「谁先答」会压住下一个。
+    from adapters import device_ws
+    device_ws.reset_wake_claim()

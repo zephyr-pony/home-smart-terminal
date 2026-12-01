@@ -1342,6 +1342,38 @@ def test_wake_word_right_after_detect_is_not_acknowledged_twice():
     assert spoken == ["在呢，你说。"]
 
 
+def test_losing_terminal_swallows_the_turn(monkeypatch):
+    """两台同时听到唤醒词：输的那台这一轮不识别、不回答，直接回待机（D100）。"""
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": "不该说话"},
+        stub_text="今天天气怎么样", wake_words=("小马",),
+    )
+    session.session_id = "s1"
+    session._skip_turn_until = time.monotonic() + 8
+
+    asyncio.run(session._run_turn())
+
+    sent = session.websocket.sent
+    assert sent and sent[-1]["type"] == "session"
+    assert sent[-1]["state"] == "idle"
+    # 只吞这一轮：标记清掉，下一轮照常
+    assert session._skip_turn_until == 0.0
+
+
+def test_mute_expires_so_the_terminal_is_not_deaf(monkeypatch):
+    """抢答窗口过了还没开口，说明人不在它跟前：不能一直压着。"""
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": "好"},
+        stub_text="今天天气怎么样", wake_words=("小马",),
+    )
+    session.session_id = "s1"
+    session._skip_turn_until = time.monotonic() - 1     # 已经过期
+
+    asyncio.run(session._run_turn())
+
+    assert session.websocket.sent[0]["type"] == "stt"
+
+
 def test_wake_word_with_punctuation_still_matches(monkeypatch):
     fake = _configure(monkeypatch, stub="小马小马？")
     client = TestClient(server.app)

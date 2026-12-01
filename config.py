@@ -289,6 +289,10 @@ SOFT_REMINDER_LAST_CALL = _get("SOFT_REMINDER_LAST_CALL", "20:30")
 SOFT_REMINDER_LAST_HOUR, SOFT_REMINDER_LAST_MINUTE = _get_clock(
     "SOFT_REMINDER_LAST_CALL", (20, 30)
 )
+# 晚间兜底提醒念给哪个房间（多终端，D100）。白天没机会说的软提醒到点才播，
+# 这时候人一般在卧室；房间里没有在线的终端就退回「所有在线终端」，不漏播。
+# 留空 = 不按房间分，跟以前一样三端全念。
+SOFT_FALLBACK_ROOM = _get("SOFT_FALLBACK_ROOM", "卧室")
 
 # ---- Web Push（页面关闭时的到期提醒）----
 # 私钥用 base64(PEM) 单行存放，.env 里不能有多行值；用 scripts/gen_vapid.py 生成。

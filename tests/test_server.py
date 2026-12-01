@@ -299,9 +299,11 @@ def test_stats_reports_device_status(monkeypatch):
     headers = {"Authorization": "Bearer secret"}
 
     device = client.get("/api/stats", headers=headers).json()["device"]
-    assert device == {
-        "online": False, "sessions": 0, "channels": 0, "dropped_events": 0,
-    }
+    assert device["online"] is False
+    assert device["sessions"] == 0
+    assert device["channels"] == 0
+    assert device["dropped_events"] == 0
+    assert device["devices"] == []
 
     server.device_sessions.add("session-1")
     monkeypatch.setattr(server, "dropped_events", 2)
@@ -309,6 +311,33 @@ def test_stats_reports_device_status(monkeypatch):
     assert device["online"] is True
     assert device["sessions"] == 1
     assert device["dropped_events"] == 2
+
+
+def test_devices_api_lists_and_sets_rooms(monkeypatch):
+    """终端位置表（D100）：网页上给设备填房间，晚间兜底的软提醒按它分流。"""
+    monkeypatch.setattr(server, "API_TOKEN", "")
+    monkeypatch.setattr(server, "assistant", make_real_assistant())
+    monkeypatch.setattr(server, "device_sessions", set())
+    client = TestClient(server.app)
+
+    assert client.get("/api/devices").json()["devices"] == []
+
+    resp = client.put("/api/devices/aa:bb:cc", json={"room": "卧室"})
+    assert resp.status_code == 200
+    rows = client.get("/api/devices").json()["devices"]
+    assert rows[0]["device_id"] == "aa:bb:cc"
+    assert rows[0]["room"] == "卧室"
+    assert rows[0]["online"] is False
+
+    # 在线的那台立刻换房间：不用等重连，下一轮投递就按新房间算
+    class _Session:
+        device_id = "aa:bb:cc"
+        room = ""
+
+    session = _Session()
+    monkeypatch.setattr(server, "device_sessions", {session})
+    client.put("/api/devices/aa:bb:cc", json={"room": "主卧"})
+    assert session.room == "主卧"
 
 
 def test_task_complete_endpoint(monkeypatch):
