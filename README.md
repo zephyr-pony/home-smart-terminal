@@ -613,7 +613,7 @@ Web Push 也走同一个入口（见上一节）。
 │   ├── eval_compare.py       # 两次评测结果的对比（纯计算，有 pytest）
 │   ├── eval_diff.py          # 命令行对比：before.json after.json，有回归才退出 1
 │   ├── fake_camera_device.py # 假设备：无硬件验摄像头整条链
-│   ├── device_soft_test.py   # 整链软测试：合成语音走真实链路，四个场景带断言
+│   ├── device_soft_test.py   # 整链软测试：合成语音走真实链路，五个场景带断言
 │   ├── xiaozhi_probe.py      # 单句探针：合成一句话 → 小智协议 → 打印识别与回答
 │   └── record_diagnostic.py  # 手工录音/播放诊断（不参与 pytest）
 ├── tests/           # pytest 自动化测试

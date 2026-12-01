@@ -180,8 +180,8 @@ pytest tests -q
   把 `backups/*.zip.enc` 传到 `onedrive:xiaoma-backup/`（用户级 timer + linger，
   只上传加密包、只增不删），细节见 `docs/backup.md`。
 - 设备联调探针在 `scripts/xiaozhi_probe.py`（合成一句话 → 走小智协议 → 打印识别与回答），链路与验收步骤见 `docs/device-voice.md`。
-- 整链**软测试**在 `scripts/device_soft_test.py`：四个场景（识别+首包、唤醒应答、播报中喊停、结束会话），
-  不接真机、只读不写库，改完设备链路先跑它：
+- 整链**软测试**在 `scripts/device_soft_test.py`：五个场景（识别+首包、唤醒应答、多终端抢答、
+  播报中喊停、结束会话），不接真机、只读不写库，改完设备链路先跑它：
   `docker exec -e PYTHONPATH=/app xiaoma python3 /app/scripts/device_soft_test.py --ws ws://127.0.0.1:8000/xiaozhi/v1/ --api http://127.0.0.1:8000`
   （容器里 ffmpeg、令牌、模型都在；`--only 打断` 单跑一条）。打断那条会先量「不打断完整念多久」再对比，
   2026-12-01 实测 1.2s vs 17.1s——只看「几秒内收到 stop」会把自然说完误判成打断成功。

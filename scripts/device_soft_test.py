@@ -1,12 +1,13 @@
 """设备链路软测试：不开真机，用合成语音把整条链跑一遍（有断言）。
 
 和 `scripts/xiaozhi_probe.py` 的分工：探针是「人工看一眼」，这里是**回归**——
-改完设备链路跑一遍就知道有没有坏。四个场景都不写库（只问、不听、不记）：
+改完设备链路跑一遍就知道有没有坏。五个场景都不写库（只问、不听、不记）：
 
     1. 识别 + 回答 + 首包   问「今天有什么提醒」
     2. 唤醒应答             detect 文本=小马，应该回一句「在呢」
-    3. 播报中喊停           播报中发一段「停」，应该在几秒内停住
-    4. 结束会话             「我睡了」→ 告别 + session idle
+    3. 多终端抢答           两台同时 detect，只能有一台应答（D100）
+    4. 播报中喊停           播报中发一段「停」，应该在几秒内停住
+    5. 结束会话             「我睡了」→ 告别 + session idle
 
 用法（容器里最省事：ffmpeg、令牌、模型都在）：
 
@@ -44,11 +45,15 @@ DEVICE_IDS = {
     "唤醒": "aa:bb:cc:dd:ee:02",
     "打断": "aa:bb:cc:dd:ee:03",
     "结束": "aa:bb:cc:dd:ee:04",
+    "抢答A": "aa:bb:cc:dd:ee:05",
+    "抢答B": "aa:bb:cc:dd:ee:06",
 }
 
 FAST_FIRST_AUDIO_SECONDS = 15   # 首包超过这个就算卡住（正常 3–8 秒）
 INTERRUPT_SECONDS = 6           # 喊停后这么久还没停，算没打断
 EXIT_SECONDS = 30
+# 抢答窗口（服务端 WAKE_ARBITRATION_SECONDS=2s）过期再开测，别被上一个场景压住
+ARBITRATION_SETTLE_SECONDS = 2.5
 
 
 @contextlib.asynccontextmanager
@@ -174,6 +179,65 @@ async def scenario_wake(args, api_token):
     return not problems, detail + ("；" + "；".join(problems) if problems else "")
 
 
+async def scenario_arbitration(args, api_token):
+    """两台同时听到唤醒词：只有一台应答，另一台连这一轮都不接（D100 抢答）。
+
+    服务端只按「谁先报上来」判（2 秒窗口），不看音量/距离，所以断言就是这条。
+    第二段再让输的那台「说一句」：它该被整轮丢掉并回待机，而不是悄悄答一遍。
+    """
+    # 上一个场景可能刚发过 detect：等抢答窗口过去，别把自己的场景压掉
+    await asyncio.sleep(ARBITRATION_SETTLE_SECONDS)
+    packets = synth_user_audio("今天有什么提醒？", args.api, api_token)
+
+    async def collect(ws, seconds):
+        """在固定窗口里收事件：返回 (说了哪几句, 有没有回待机)。"""
+        sentences, idle = [], False
+        started = time.monotonic()
+        while time.monotonic() - started < seconds:
+            event = await next_event(ws, seconds - (time.monotonic() - started))
+            if event is None:
+                break
+            if event[0] == "audio":
+                continue
+            payload = event[1]
+            if payload.get("type") == "tts" and payload.get("state") == "sentence_start":
+                sentences.append(payload.get("text", ""))
+            elif payload.get("type") == "session" and payload.get("state") == "idle":
+                idle = True
+        return sentences, idle
+
+    async with device(args.ws, args.token, DEVICE_IDS["抢答A"]) as (ws_a, sid_a), \
+            device(args.ws, args.token, DEVICE_IDS["抢答B"]) as (ws_b, sid_b):
+        detect = {"type": "listen", "state": "detect", "text": "小马"}
+        await ws_a.send(json.dumps(dict(detect, session_id=sid_a)))
+        await ws_b.send(json.dumps(dict(detect, session_id=sid_b)))
+        # 应答很短（「在呢」），4 秒窗口足够；固定窗口是为了不把「应答的 stop」
+        # 当成整段结束（后面还有真正的一轮）
+        ack_a, ack_b = await asyncio.gather(
+            collect(ws_a, 4), collect(ws_b, 4))
+
+        answered = [name for name, (sentences, _idle) in
+                    (("A", ack_a), ("B", ack_b)) if sentences]
+        loser_ws, loser_sid = (
+            (ws_b, sid_b) if answered == ["A"] else (ws_a, sid_a))
+        # 输的那台再说一句：这一轮应被整轮丢掉，并回待机
+        await say(loser_ws, loser_sid, packets)
+        loser_sentences, loser_idle = await collect(loser_ws, 8)
+
+    problems = []
+    if len(answered) != 1:
+        problems.append("应答 %d 台（应为恰好 1 台：%r / %r）" % (
+            len(answered), ack_a[0], ack_b[0]))
+    if loser_sentences:
+        problems.append("输的那台还答了一句：%r" % (loser_sentences,))
+    if not loser_idle:
+        problems.append("输的那台没有回待机（这一轮没被丢掉）")
+    detail = "应答=%s；输的那台 %s" % (
+        "/".join(answered) or "无",
+        "回待机、没出声" if loser_idle and not loser_sentences else "异常")
+    return not problems, detail + ("；" + "；".join(problems) if problems else "")
+
+
 async def scenario_interrupt(args, api_token):
     """播报中喊停：先量一遍同样的问题（不打断）要念多久，再打断对比。
 
@@ -261,6 +325,7 @@ async def scenario_exit(args, api_token):
 SCENARIOS = (
     ("识别", scenario_turn),
     ("唤醒", scenario_wake),
+    ("抢答", scenario_arbitration),
     ("打断", scenario_interrupt),
     ("结束", scenario_exit),
 )

@@ -902,7 +902,7 @@ class DeviceSession:
                 else:
                     # 同一句话另一台先答了：不应答、不乱看，把这一轮让出去（D100）
                     self._skip_turn_until = time.monotonic() + WAKE_MUTE_SECONDS
-                    print("🤫 唤醒抢答：%s 先应答，这台先闭嘴" % (
+                    print("🤫 唤醒抢答：另一台先应答，这台（%s）先闭嘴" % (
                         self.session_id[:8],), flush=True)
             elif state == "stop":
                 # auto / manual 模式下设备自己判「说完了」
