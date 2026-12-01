@@ -73,6 +73,16 @@ from llm import LLM
 from tools import get_all_tools, get_printer_tool
 
 
+def _today_cn():
+    """系统提示里的「今天」：带星期。
+
+    只给日期时模型自己算星期，2026-12-01（周二）真机上答成了「周一」。
+    多给三个字，少一类错——日期错了比说得不自然糟得多。
+    """
+    now = datetime.now()
+    return "%s（%s）" % (now.strftime("%Y年%m月%d日"), wording.weekday_cn(now.date()))
+
+
 def _float_or_none(value):
     """配置里的经纬度是字符串；空或非法返回 None，交给 Open-Meteo 走城市名。"""
     try:
@@ -540,7 +550,7 @@ class Assistant:
             {
                 "role": "system",
                 "content": VISION_SYSTEM_PROMPT.replace(
-                    "{today}", datetime.now().strftime("%Y年%m月%d日")
+                    "{today}", _today_cn()
                 ),
             },
             {"role": "user", "content": parts},
@@ -1201,7 +1211,8 @@ class Assistant:
         schema 只在有摄像头时才给模型（D75）——同一套规则不在两处维护。
         """
         prompt = AGENT_SYSTEM_PROMPT.replace(
-            "{today}", datetime.now().strftime("%Y年%m月%d日")
+            # 星期一起给：只给日期时模型会自己算，2026-12-01（周二）它答成「周一」
+            "{today}", _today_cn()
         )
         if self.home is not None:
             prompt += HOME_PROMPT_LINE

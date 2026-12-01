@@ -1117,6 +1117,20 @@ def test_system_prompt_follows_whether_control_is_allowed():
     assert "home_control" not in prompt
 
 
+def test_system_prompt_today_includes_weekday():
+    """系统的「今天」要带星期。
+
+    只给日期时模型自己算星期：2026-12-01（周二）真机答成了「周一」。
+    """
+    from datetime import date, datetime
+
+    from agent import wording
+
+    prompt = make_assistant()._system_prompt()
+    assert datetime.now().strftime("%Y年%m月%d日") in prompt
+    assert wording.weekday_cn(date.today()) in prompt
+
+
 def test_system_prompt_without_home_has_no_device_lines():
     prompt = make_assistant()._system_prompt()
 
