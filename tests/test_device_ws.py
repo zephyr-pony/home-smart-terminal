@@ -132,6 +132,12 @@ class _FakeEndpointer:
         return self.frames > 0
 
     @property
+    def speaking(self):
+        # 真实的 Endpointer：这一帧是不是语音。假实现里「还没收尾」就算在说话，
+        # 收尾之后（frames 归零）不算——和真机语义一致，待机计时靠它。
+        return self.frames > 0
+
+    @property
     def speech_ms(self):
         return 999 if self.frames else 0
 

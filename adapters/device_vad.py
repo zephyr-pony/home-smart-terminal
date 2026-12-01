@@ -70,6 +70,16 @@ class Endpointer:
         return self._speech_ms >= self.min_speech_ms
 
     @property
+    def speaking(self):
+        """上一帧是不是语音（不是「这一轮说过话」的闩）。
+
+        待机计时只能用这个：`heard_speech` 一旦成立就一直真到 `reset()`，
+        拿它每帧 `_touch()` 等于麦克风永不回落（2026-12-01 真机：一场对话之后
+        设备十几分钟都停在聆听态，还把自己念的话当新问题）。
+        """
+        return self._speech_ms > 0 and self._silence_ms == 0
+
+    @property
     def speech_ms(self):
         """连续说了多久（毫秒）：播报中靠它判断「有人开口了」。"""
         return self._speech_ms

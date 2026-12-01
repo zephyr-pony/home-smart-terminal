@@ -686,7 +686,9 @@ class DeviceSession:
             return
         if done:
             self._start_turn()
-        elif self._endpointer.heard_speech:
+        elif self._endpointer.speaking:
+            # 只在「这一帧真的在说话」时续待机：heard_speech 是闩，用它等于每帧都续，
+            # 设备就永远不回待机（2026-12-01 真机）
             self._touch()
 
     @property

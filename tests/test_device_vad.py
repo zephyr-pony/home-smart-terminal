@@ -52,6 +52,24 @@ def test_silence_before_any_speech_never_ends_the_turn(monkeypatch):
     assert pointer.heard_speech is False
 
 
+def test_speaking_is_per_frame_not_a_latch(monkeypatch):
+    """待机计时看「这一帧还在说话」，不看 `heard_speech` 那个闩。
+
+    2026-12-01 真机：一轮说完后 `heard_speech` 仍是 True，`_touch()` 被每帧调用，
+    设备十几分钟不回待机，还把自己播的话当成新问题。
+    """
+    pointer, fake_vad = _endpointer(monkeypatch, speech=True, silence_ms=600)
+    for _ in range(5):
+        pointer.feed(b"packet")
+    assert pointer.heard_speech is True
+    assert pointer.speaking is True
+
+    fake_vad.speech = False
+    pointer.feed(b"packet")        # 第一帧静音：还没说完，但已经不是「在说话」
+    assert pointer.heard_speech is True    # 闩还立着
+    assert pointer.speaking is False       # 但这一帧不是语音
+
+
 def test_silence_after_speech_ends_the_turn(monkeypatch):
     pointer, fake_vad = _endpointer(monkeypatch, speech=True, silence_ms=600)
 
