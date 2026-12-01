@@ -643,6 +643,12 @@ pytest tests -q
 - **待机心跳**：固件 `Protocol::IsTimeout()` = 「距上次收到服务端数据 > 120 秒」。
   待机时我们不发话，隔两分钟再唤醒会先重连，**而且这条路径会丢唤醒词文本**。所以
   每 60 秒发一条 `session idle`（空闲态收到不改状态），链路刚有动静 30 秒内不发。
+- **重连成功后要自己 `DismissAlert()`**（2026-12-01 真机）：`Protocol::OnConnected` 只有
+  MQTT 协议会回调，WS 不会；断线时 `Alert("错误: 无法连接服务")` 挂上去以后没人撤，
+  表现为「明明已经连上了，屏幕上还是错误、看板不回来」。`ReconnectAudioChannel` 成功那支
+  里 `SetDeviceState(kDeviceStateIdle)` 之后补一句 `DismissAlert()`，看板随
+  `XmDashboardRequestRefresh()` 立刻重拉。重连退避是 5→10→20→40→60 秒，所以服务停得久
+  时最长要等约 1 分钟才回来（期间每轮都刷一次错误提示，属正常）。
 - **待机计时看「这一帧在说话」**（2026-12-01 真机）：`Endpointer.heard_speech` 是
   「说过话就打勾」的闩，一直真到 `reset()`；拿它做待机计时等于每帧都续命，15 秒永远
   到不了——设备整场对话之后仍开着麦克风，人再喊「小马」还被当成一句话又答一遍「在呢」。

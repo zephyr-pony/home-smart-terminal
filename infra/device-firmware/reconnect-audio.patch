@@ -1,49 +1,8 @@
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..aa7dfae 100644
+index d42431b..2378263 100644
 --- a/main/application.cc
 +++ b/main/application.cc
-@@ -11,6 +11,7 @@
- #include "system_info.h"
- #include "text_glyph_payload.h"
- #include "websocket_protocol.h"
-+#include "xiaoma_dashboard.h"
- 
- #include <driver/gpio.h>
- #include <esp_log.h>
-@@ -46,6 +47,21 @@ Application::Application() : notify_player_(audio_service_) {
-                                                 .name = "clock_timer",
-                                                 .skip_unhandled_events = true};
-     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
-+
-+    // 小马：重连定时器。连接断了（说再见、服务器重启、WiFi 抖动）之后
-+    // 隔几秒自己接回来，别等人再喊一声（D78）。
-+    esp_timer_create_args_t reconnect_timer_args = {.callback =
-+                                                        [](void* arg) {
-+                                                            Application* app = (Application*)arg;
-+                                                            app->Schedule([app]() {
-+                                                                app->ReconnectAudioChannel();
-+                                                            });
-+                                                        },
-+                                                    .arg = this,
-+                                                    .dispatch_method = ESP_TIMER_TASK,
-+                                                    .name = "reconnect_timer",
-+                                                    .skip_unhandled_events = true};
-+    esp_timer_create(&reconnect_timer_args, &reconnect_timer_);
- }
- 
- Application::~Application() {
-@@ -115,6 +131,10 @@ void Application::Initialize() {
-     // Start the clock timer to update the status bar
-     esp_timer_start_periodic(clock_timer_handle_, 1000000);
- 
-+    // 小马待机看板（D85）：后台每 5 分钟拉一次天气和今天最急的事。
-+    // URL 没配就什么都不做（上游行为）。
-+    XmDashboardStart();
-+
-     // Add MCP common tools (only once during initialization)
-     auto& mcp_server = McpServer::GetInstance();
-     mcp_server.AddCommonTools();
-@@ -306,6 +326,16 @@ void Application::Run() {
+@@ -326,6 +326,16 @@ void Application::Run() {
                  // SystemInfo::PrintTaskList();
                  // SystemInfo::PrintTaskCpuUsage(pdMS_TO_TICKS(1000));
              }
@@ -60,7 +19,7 @@ index 300a36c..aa7dfae 100644
          }
          if (bits & MAIN_EVENT_STARTUP_HINT_TIMEOUT) {
              HideStartupWakeWordHint();
-@@ -339,6 +369,14 @@ void Application::HandleNetworkConnectedEvent() {
+@@ -359,6 +369,14 @@ void Application::HandleNetworkConnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -75,28 +34,7 @@ index 300a36c..aa7dfae 100644
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
-@@ -392,6 +430,20 @@ void Application::HandleActivationDoneEvent() {
-             audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
-         });
-     }
-+
-+    // 小马：开机就把连接建起来，然后停在待机（麦克风关、连接留），
-+    // 这样重启之后不用等人先喊一声才收得到提醒（D78）。
-+    if (!has_error && protocol_ != nullptr && !protocol_->IsAudioChannelOpened()) {
-+        const bool opened = protocol_->OpenAudioChannel();
-+        ESP_LOGI(TAG, "开机建连%s，停在待机", opened ? "成功" : "失败");
-+        if (opened) {
-+            board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
-+        }
-+        SetDeviceState(kDeviceStateIdle);
-+        if (!opened) {
-+            ScheduleReconnect();
-+        }
-+    }
- }
- 
- void Application::ActivationTask() {
-@@ -591,8 +643,28 @@ void Application::InitializeProtocol() {
+@@ -625,8 +643,28 @@ void Application::InitializeProtocol() {
      });
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
@@ -127,93 +65,16 @@ index 300a36c..aa7dfae 100644
          }
      });
  
-@@ -612,6 +684,8 @@ void Application::InitializeProtocol() {
-             auto display = Board::GetInstance().GetDisplay();
-             display->SetChatMessage("system", "");
-             SetDeviceState(kDeviceStateIdle);
-+            // 小马：连接断了别等人喊，过几秒自己接回来（D78）
-+            ScheduleReconnect();
-         });
-     });
- 
-@@ -655,6 +729,18 @@ void Application::InitializeProtocol() {
-                       subtitles = std::move(subtitles)]() mutable {
-                 StartNotification(std::move(url), std::move(subtitles));
-             });
-+        } else if (strcmp(type->valuestring, "session") == 0) {
-+            auto state = cJSON_GetObjectItem(root, "state");
-+            if (cJSON_IsString(state) && strcmp(state->valuestring, "idle") == 0) {
-+                Schedule([this]() {
-+                    // 小马：服务端说“可以待机了”，只回待机、不关连接——
-+                    // 待机时麦克风关掉，WebSocket 留着，提醒随时能推下来（D78）
-+                    if (GetDeviceState() == kDeviceStateListening) {
-+                        ESP_LOGI(TAG, "会话转待机，连接保留");
-+                        SetDeviceState(kDeviceStateIdle);
-+                    }
-+                });
-+            }
-         } else if (strcmp(type->valuestring, "tts") == 0) {
-             auto state = cJSON_GetObjectItem(root, "state");
-             if (!cJSON_IsString(state)) {
-@@ -791,6 +877,7 @@ void Application::Alert(const char* status, const char* message, const char* emo
-                         const std::string_view& sound) {
-     ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
-     auto display = Board::GetInstance().GetDisplay();
-+    display->SetStandbyDashboard(false);  // 别让看板盖住错误信息
-     display->SetStatus(status);
-     display->SetEmotion(emotion);
-     display->SetChatMessage("system", message);
-@@ -806,6 +893,10 @@ void Application::DismissAlert() {
-         display->SetStatus(Lang::Strings::STANDBY);
-         display->SetEmotion("neutral");
-         display->SetChatMessage("system", "");
-+        if (XmDashboardEnabled()) {
-+            display->SetStandbyDashboard(true);
-+            XmDashboardRequestRefresh();
-+        }
+@@ -1349,11 +1387,25 @@ void Application::ReconnectAudioChannel() {
+     if (!hold_connection_ || protocol_ == nullptr) {
+         return;
      }
- }
- 
-@@ -1104,6 +1195,16 @@ void Application::HandleStateChangedEvent() {
-             // Do nothing
-             break;
+-    if (GetDeviceState() != kDeviceStateIdle) {
+-        // 正在说话、聆听或配网：别抢状态，等回到待机再说
++    if (protocol_->IsAudioChannelOpened()) {
+         return;
      }
-+
-+    // 小马待机看板（D85）：只在「启用、待机且没有错误」时覆盖表情；出错时让错误信息照常显示。
-+    const bool standby = XmDashboardEnabled() &&
-+                         (new_state == kDeviceStateIdle || new_state == kDeviceStateUnknown) &&
-+                         last_error_message_.empty();
-+    display->SetStandbyDashboard(standby);
-+    if (standby) {
-+        // 刚聊完可能改了任务，回待机时顺手刷新一次
-+        XmDashboardRequestRefresh();
-+    }
- }
- 
- void Application::ShowStartupWakeWordHint() {
-@@ -1270,6 +1371,55 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
-     StopNotification();
- }
- 
-+void Application::ScheduleReconnect() {
-+    if (!hold_connection_ || reconnect_timer_ == nullptr || protocol_ == nullptr) {
-+        return;
-+    }
-+    if (protocol_->IsAudioChannelOpened()) {
-+        return;
-+    }
-+    esp_timer_stop(reconnect_timer_);
-+    esp_timer_start_once(reconnect_timer_,
-+                         static_cast<uint64_t>(reconnect_delay_seconds_) * 1000 * 1000);
-+}
-+
-+void Application::ReconnectAudioChannel() {
-+    if (!hold_connection_ || protocol_ == nullptr) {
-+        return;
-+    }
-+    if (protocol_->IsAudioChannelOpened()) {
-+        return;
-+    }
+-    if (protocol_->IsAudioChannelOpened()) {
 +    const auto state = GetDeviceState();
 +    if (state == kDeviceStateUpgrading || state == kDeviceStateAudioTesting ||
 +        state == kDeviceStateWifiConfiguring) {
@@ -228,73 +89,22 @@ index 300a36c..aa7dfae 100644
 +        SetDeviceState(kDeviceStateIdle);
 +    } else if (state != kDeviceStateIdle) {
 +        // 正在聆听/说话/播报：等这一轮结束。但也不能像以前那样直接返回——
-+        // 2026-12-02 真机踩到：定时器撞上播报，返回后没人再排，设备从此不重连。
++        // 2026-12-01 真机踩到：定时器撞上播报，返回后没人再排，设备从此不重连。
 +        ScheduleReconnect();
-+        return;
-+    }
-+    if (protocol_->OpenAudioChannel()) {
-+        ESP_LOGI(TAG, "重连成功，继续待机");
-+        reconnect_delay_seconds_ = 5;
-+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
-+        SetDeviceState(kDeviceStateIdle);
-+        return;
-+    }
-+    reconnect_delay_seconds_ = std::min(reconnect_delay_seconds_ * 2, 60);
-+    ESP_LOGW(TAG, "重连失败，%d 秒后再试", reconnect_delay_seconds_);
-+    ScheduleReconnect();
-+}
-+
- void Application::Schedule(std::function<void()>&& callback) {
-     {
-         std::lock_guard<std::mutex> lock(mutex_);
-@@ -1297,6 +1447,10 @@ ListeningMode Application::GetDefaultListeningMode() const {
- 
- void Application::Reboot() {
-     ESP_LOGI(TAG, "Rebooting...");
-+    hold_connection_ = false;
-+    if (reconnect_timer_ != nullptr) {
-+        esp_timer_stop(reconnect_timer_);
-+    }
-     if (GetDeviceState() == kDeviceStateNotifying) {
-         StopNotification();
+         return;
      }
-@@ -1312,6 +1466,10 @@ void Application::Reboot() {
- }
- 
- bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
-+    hold_connection_ = false;
-+    if (reconnect_timer_ != nullptr) {
-+        esp_timer_stop(reconnect_timer_);
-+    }
-     auto& board = Board::GetInstance();
-     auto display = board.GetDisplay();
- 
-diff --git a/main/application.h b/main/application.h
-index 866c2a7..4c3f415 100644
---- a/main/application.h
-+++ b/main/application.h
-@@ -112,6 +112,10 @@ public:
- 
-     void Reboot();
-     void WakeWordInvoke(const std::string& wake_word);
-+    // 小马：连接断了就自己接回来（D78）。待机保连接、开机自连都靠它兜底，
-+    // 这样「说再见」「服务器重启」「WiFi 抖一下」之后不用人再喊一声。
-+    void ScheduleReconnect();
-+    void ReconnectAudioChannel();
-     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
-     bool CanEnterSleepMode();
-     void SendMcpMessage(const std::string& payload);
-@@ -138,6 +142,10 @@ private:
-     EventGroupHandle_t event_group_ = nullptr;
-     esp_timer_handle_t clock_timer_handle_ = nullptr;
-     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
-+    esp_timer_handle_t reconnect_timer_ = nullptr;
-+    // 小马：保持连接（待机也不挂断），断了自动重连
-+    bool hold_connection_ = true;
-+    int reconnect_delay_seconds_ = 5;
-     DeviceStateMachine state_machine_;
-     ListeningMode listening_mode_ = kListeningModeAutoStop;
-     AecMode aec_mode_ = kAecOff;
+     if (protocol_->OpenAudioChannel()) {
+@@ -1361,6 +1413,10 @@ void Application::ReconnectAudioChannel() {
+         reconnect_delay_seconds_ = 5;
+         Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+         SetDeviceState(kDeviceStateIdle);
++        // WS 协议不会回调 on_connected_（只有 MQTT 会），所以 DismissAlert 得自己叫：
++        // 不叫的话，断线时那条「无法连接服务」和错误表情会一直留在屏幕上，看板也
++        // 不回来——真机上表现为「明明连上了还显示错误」（2026-12-01 断网恢复实测）。
++        DismissAlert();
+         return;
+     }
+     reconnect_delay_seconds_ = std::min(reconnect_delay_seconds_ * 2, 60);
 diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
 index b14dbde..d03270f 100644
 --- a/main/protocols/protocol.h

@@ -49,6 +49,8 @@ idf.py -p COM<x> flash
    1.2 秒）一满就丢，听起来就是「跳字、少念一段」。改成阻塞收包（TCP 反压），
    并在「不在播报态却收到音频」时打限流告警——那条是另一种丢字（开头几个字）。
 4. `Protocol::IsTimeout()` 从 protected 挪到 public，供上面第 2 条的看门狗调用。
+5. **重连成功后 `DismissAlert()`**：WS 协议不回调 `Protocol::OnConnected`（只有 MQTT 调），
+   断线时挂上的「无法连接服务」错误会一直留在屏幕上、待机看板也不回来。
 
 
 刷之前记得先整片备份：`esptool read-flash 0x0 0x1000000 backup.bin`

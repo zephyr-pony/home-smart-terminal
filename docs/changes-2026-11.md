@@ -3080,6 +3080,18 @@ README 另补四条已完成（设备语音自建、多端投递、整链软测�
    永久不重连。现在非待机态也续排；卡在「连接中」先退回待机；网络恢复立刻重试；
    另加「通道开着但 120 秒没有任何数据」的看门狗（`Protocol::IsTimeout` 挪到 public）。
 
+5. **重连成功但屏幕还显示错误**（固件，同一份补丁）
+   断网恢复实测时发现：退避重试（5→10→20→40 秒）最后连上了，日志也打了「重连成功，
+   继续待机」，可屏幕上那条「错误: 无法连接服务」没撤、待机看板也没回来。原因是
+   `Protocol::OnConnected` 只有 MQTT 协议会回调，WS 协议从来不调，`DismissAlert()` 就
+   没人叫；而成功分支里的 `SetDeviceState(kDeviceStateIdle)` 在「本来就是待机」时是空操作，
+   状态机不发事件。补一句 `DismissAlert()` 即可：屏幕回「待命」、看板立刻重拉。
+   顺带把四份固件补丁的生成方式改正了：`reconnect-audio.patch` 原来是**相对上游
+   `92d400d` 的整份差量**，README 却说「最后打」，按顺序打第二份就冲突。现在是相对
+   「keepalive + dashboard + wakewords 打完之后」的差量，并按 README 顺序实打验证过——
+   四份打完，`main/application.cc`、`main/application.h`、`main/protocols/protocol.h`
+   与烧进设备的那份逐字节一致。
+
 另外两件顺手的：
 
 - **日期答错星期**（`ca14397`）：系统提示只给 `2026年12月01日`，模型自己算，真机答成
