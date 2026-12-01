@@ -150,6 +150,45 @@ class _FakeEndpointer:
         return self.frames >= self.limit
 
 
+class _QuietEndpointer:
+    """一直安静的 VAD：`speaking` 由构造参数定，永远不收尾。
+
+    auto 模式下我们不用它判「说完了」，只看 `speaking` 决定要不要续待机计时。
+    """
+
+    def __init__(self, speaking=False):
+        self._speaking = speaking
+        self.fed = 0
+        self.resets = 0
+
+    def available(self):
+        return True
+
+    def reset(self):
+        self.fed = 0
+        self.resets += 1
+
+    @property
+    def speaking(self):
+        return self._speaking
+
+    @property
+    def heard_speech(self):
+        return self._speaking
+
+    @property
+    def speech_ms(self):
+        return 999 if self._speaking else 0
+
+    @property
+    def silence_ms_since_speech(self):
+        return 0 if self._speaking else 999
+
+    def feed(self, chunk):
+        self.fed += 1
+        return False
+
+
 def _device_headers(token="dev-token"):
     headers = {"device-id": "aa:bb:cc:dd:ee:ff", "protocol-version": "1"}
     if token:
@@ -674,6 +713,72 @@ def test_silence_sends_the_device_back_to_standby(monkeypatch):
     assert idle["type"] == "session"
     assert idle["state"] == "idle"
     assert fake.calls == []
+
+
+def test_auto_mode_without_speech_still_goes_back_to_standby(monkeypatch):
+    """AEC 关掉时固件报 mode=auto：设备一直上行、自己不发 stop。
+
+    待机计时不能按「收到帧」续，否则每帧都续命，设备永远卡在「聆听中」、麦克风
+    常开（2026-12-01 真机：双击 BOOT 关掉 AEC 后，一条提醒念完就再没回过待机）。
+    要看 VAD 的 `speaking`——这一帧有没有人在说话。
+    """
+    fake = _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    endpointer = _QuietEndpointer()
+    monkeypatch.setattr(server, "_new_endpointer", lambda **_kw: endpointer)
+
+    touches = []
+    original_touch = device_ws_module.DeviceSession._touch
+
+    def counting_touch(self):
+        touches.append(1)
+        return original_touch(self)
+
+    monkeypatch.setattr(device_ws_module.DeviceSession, "_touch", counting_touch)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "auto",
+            "session_id": session_id,
+        })
+        for _ in range(10):
+            ws.send_bytes(b"\x00" * 40)
+
+    # 启动时续一次；十帧静音一帧都不该续
+    assert len(touches) == 1
+    assert endpointer.fed == 10
+    assert fake.calls == []
+
+
+def test_auto_mode_speech_still_keeps_the_mic_open(monkeypatch):
+    """auto 模式下真有人说话时要续待机计时，不能说着说着被切回待机。"""
+    _configure(monkeypatch, stub="")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    endpointer = _QuietEndpointer(speaking=True)
+    monkeypatch.setattr(server, "_new_endpointer", lambda **_kw: endpointer)
+
+    touches = []
+    original_touch = device_ws_module.DeviceSession._touch
+
+    def counting_touch(self):
+        touches.append(1)
+        return original_touch(self)
+
+    monkeypatch.setattr(device_ws_module.DeviceSession, "_touch", counting_touch)
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "auto",
+            "session_id": session_id,
+        })
+        for _ in range(3):
+            ws.send_bytes(b"\x00" * 40)
+
+    assert len(touches) == 4  # 启动 1 次 + 每一帧说话
 
 
 def test_idle_link_gets_a_heartbeat_before_the_device_times_out(monkeypatch):

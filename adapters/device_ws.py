@@ -670,7 +670,22 @@ class DeviceSession:
             return
         self._remember_audio(chunk)
         if not self._realtime or self._endpointer is None:
-            if not self._realtime:
+            if not self._realtime and self._endpointer is not None:
+                # auto 模式（AEC 关掉时固件就报这个）：设备自己发 stop，我们不用它判
+                # 「说完了」，但**待机计时**还得知道这一帧有没有人说话。原来这里每帧
+                # 都 `_touch()`，等于永远不回待机——2026-12-01 真机：双击 BOOT 关 AEC
+                # 后一条提醒念完，设备一直卡在「聆听中」，麦克风常开。
+                try:
+                    self._endpointer.feed(chunk)
+                except Exception as exc:
+                    self.log.warning("VAD 出错（auto 模式只看说话帧）：%s", exc)
+                    self._endpointer = None
+                    self._touch()
+                else:
+                    if self._endpointer.speaking:
+                        self._touch()
+            elif not self._realtime:
+                # 没有 VAD 的兜底：只能每帧续命，宁可麦克风开着，也别把话切掉
                 self._touch()
             else:
                 # 没有 VAD 时的兜底：攒够一段就先识别，总比一直不说话强
