@@ -241,7 +241,7 @@ docker compose up -d --build
 | `/api/display` | GET | ESP32 待机屏的只读数据：天气（含体感/风力）+ 农历 + 今天最急的两件事 + 还有几件；请求头 `X-Display-Token`，需在 `.env` 设 `DISPLAY_TOKEN` |
 | `/api/weather` | GET | 结构化天气（现在 + 三天），10 分钟缓存；还没设城市或上游失败回 `ok=false`，网页据此隐藏天气块 |
 | `/api/spaces` | GET | 已存在的空间（`X-Space-Id` 请求头选空间，不带 = 默认空间） |
-| `/api/stats` | GET | 概览统计：数量、任务状态、到期物品/任务 |
+| `/api/stats` | GET | 概览统计：数量、任务状态、到期物品/任务、设备在线情况 |
 | `/api/thinking` | GET | 「这轮有没有开思考」的观察记录（最近 20 轮 + 统计），`limit` 可调 |
 | `/api/dialogue` | GET / DELETE | 对话记录：存了几句、保留几天、最近几句；`DELETE` 清空原文（画像和记忆是提炼后的结论，不清） |
 | `/api/profile/suggestions` | GET | 等用户点头的画像候选：结论 + 原话证据（夜里提炼出来的） |
