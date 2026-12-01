@@ -44,6 +44,9 @@ AUDIO_TIMEOUT_SECONDS = 15
 # 多久没声音就让设备回待机（和小智上游的 idle_after_voice_time 对齐）：
 # 不回落的话设备会一直开着麦克风往上传，费电也占着上行。
 IDLE_AFTER_VOICE_SECONDS = 15
+# 回声判定的时间窗：刚念完这段时间里，识别结果与「念过的那句」高度重合时，
+# 当成设备自己收回去的声音丢掉（2026-12-01 真机：唤醒应答被识别成用户提问）。
+ECHO_WINDOW_SECONDS = 8.0
 # 待机心跳：固件 `Protocol::IsTimeout()` 是「距上次收到服务端数据超过 120 秒」就判
 # 通道超时——待机时我们一句话不说，于是隔 2 分钟再喊唤醒词，设备会先重连，而且在
 # 这条重连路径上**丢掉唤醒词文本**（真机 2026-11-29 踩到：没有 `>> 小马`，我们也就没
@@ -239,6 +242,14 @@ def _is_interrupt(text):
     if any(word in spoken for word in INTERRUPT_EXCEPTIONS):
         return False
     return any(word in spoken for word in INTERRUPT_WORDS)
+
+
+def _normalize_speech(text):
+    """去掉标点和空格，只留字：比对「是不是自己念过的那句」用。"""
+    return "".join(
+        char for char in str(text or "")
+        if char.strip() and char not in "，。！？、,.!?~～ "
+    )
 
 
 def _has_content(text):
@@ -461,6 +472,9 @@ class DeviceSession:
         # 这一轮的计时（首包日志用）：开始、识别完成
         self._turn_t0 = 0.0
         self._turn_asr_done = 0.0
+        # 刚念过的文本 / 念完的时刻：用来认出「自己的声音被收回来」（_is_echo）
+        self._spoken_text = ""
+        self._spoken_at = 0.0
         # 我们在出声（提醒播报）：这时设备上行的都是扬声器回声，不能收
         self._speaking = False
         # `_speak` 的嵌套层数（应答 + 一轮不会嵌套，但提醒里可能）
@@ -1155,6 +1169,13 @@ class DeviceSession:
             # 只有标点（「。」这种）：ASR 从噪声里挤出来的，别当成一句话去问模型
             text = ""
 
+        if text and self._is_echo(text):
+            # 自己刚念过的声音被收回来了（真机：唤醒应答「在呢，你说。」）。
+            # 不当作提问、不发给设备、不跑模型——否则白花一轮，还会把用户真正
+            # 的问题打断（听起来就是「答一半、等很久」）。
+            print("🔁 回声，这一轮丢掉：%s" % text[:30], flush=True)
+            return
+
         if not text:
             # 没有识别能力就不假装听懂；真听到了但没听清，就说一句
             print("📝 识别：%s（%d 帧）" % ("没听清" if heard else "没听到",
@@ -1283,17 +1304,25 @@ class DeviceSession:
     def _is_wake_word(self, text):
         if not self.wake_words:
             return False
-
-        def normalize(value):
-            return "".join(
-                char for char in str(value or "")
-                if char.strip() and char not in "，。！？、,.!?~～ "
-            )
-
-        spoken = normalize(text)
+        spoken = _normalize_speech(text)
         if not spoken:
             return False
-        return any(normalize(word) == spoken for word in self.wake_words)
+        return any(_normalize_speech(word) == spoken for word in self.wake_words)
+
+    def _is_echo(self, text):
+        """这句是不是我们自己刚念过的声音（回声）。
+
+        2026-12-01 真机：唤醒应答「在呢，你说。」被麦克风收回来，识别成一句用户
+        提问，白跑一轮模型（+7 秒），而且那一轮的回复会被用户真正的问题打断——
+        听起来就是「答一半、等很久」。判据放在**识别文本**上而不是 VAD：设备自己
+        的播报在 AEC 之后仍然清楚可辨，VAD 分不出。
+        """
+        spoken = _normalize_speech(text)
+        if len(spoken) < 4 or not self._spoken_text:
+            return False
+        if time.monotonic() - self._spoken_at > ECHO_WINDOW_SECONDS:
+            return False
+        return spoken in self._spoken_text
 
     async def _speak(self, text):
         """按句下发播报：字幕逐句，音频跟着每句走。
@@ -1341,6 +1370,9 @@ class DeviceSession:
                 self._barge_frames = []
                 if self._barge_in is not None:
                     self._barge_in.reset()
+            # 记下刚念过的这句：设备可能把自己播出来的声音收回来（_is_echo）
+            self._spoken_text = _normalize_speech(text)
+            self._spoken_at = time.monotonic()
 
     async def _speak_stream(self, stream):
         """流式播报：模型还在生成，这边到一句播一句。
@@ -1367,6 +1399,7 @@ class DeviceSession:
             pending = None
             llm_sent = False
             streams = []
+            spoken = []
             async for sentence in queued():
                 if self._interrupt:
                     break
@@ -1374,6 +1407,7 @@ class DeviceSession:
                 sentence = plain_text(sentence)
                 if not sentence.strip():
                     continue
+                spoken.append(sentence)
                 if not llm_sent:
                     # 固件的 llm 事件只取 emotion；字幕走每句的 sentence_start。
                     # 等真有句子再发：一句都没有时（工具调用、被闸门拦下）不要
@@ -1407,6 +1441,9 @@ class DeviceSession:
                 self._barge_frames = []
                 if self._barge_in is not None:
                     self._barge_in.reset()
+            # 流式这一路也是「我们念过的话」：设备收回来时同样要认出来（_is_echo）
+            self._spoken_text = _normalize_speech("".join(spoken))
+            self._spoken_at = time.monotonic()
 
     async def _play_one(self, sentence, stream, state):
         """等这一句的首包，发字幕 + 音频；之后来一包发一包。`state` 整段共享。"""

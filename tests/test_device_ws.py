@@ -1360,6 +1360,72 @@ def test_losing_terminal_swallows_the_turn(monkeypatch):
     assert session._skip_turn_until == 0.0
 
 
+def test_echo_of_wake_ack_is_dropped():
+    """唤醒应答被麦克风收回来（真机「在呢，你说。」）：不当提问、不回 stt。
+
+    这一天真机上它白跑了一轮模型：识别成用户提问 → 回复 → 用户真正的问题又
+    把那一轮打断，听起来就是「答一半、等很久」。
+    """
+    calls = []
+
+    def ask(*args, **kwargs):
+        calls.append(args)
+        return {"reply": "不该答"}
+
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), ask, stub_text="在呢，你说。", wake_words=("小马",),
+    )
+    session.session_id = "s1"
+    session._spoken_text = device_ws_module._normalize_speech("在呢，你说。")
+    session._spoken_at = time.monotonic()
+
+    asyncio.run(session._run_turn())
+
+    assert calls == []
+    assert not [event for event in session.websocket.sent if event["type"] == "stt"]
+
+
+def test_short_confirmation_is_not_mistaken_for_echo():
+    """「好」「对」这种短确认会被包含在很多回复里：不能当成回声丢掉。"""
+    calls = []
+
+    def ask(*args, **kwargs):
+        calls.append(args)
+        return {"reply": "好嘞，改到明天。"}
+
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), ask, stub_text="好", wake_words=("小马",),
+    )
+    session.session_id = "s1"
+    session._spoken_text = device_ws_module._normalize_speech(
+        "好，明天下午三点提醒你交电费。")
+    session._spoken_at = time.monotonic()
+
+    asyncio.run(session._run_turn())
+
+    assert len(calls) == 1
+
+
+def test_echo_window_expires():
+    """念完过一会儿，同样的话就是用户真的在说，不是回声。"""
+    calls = []
+
+    def ask(*args, **kwargs):
+        calls.append(args)
+        return {"reply": "好的。"}
+
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), ask, stub_text="在呢你说", wake_words=("小马",),
+    )
+    session.session_id = "s1"
+    session._spoken_text = device_ws_module._normalize_speech("在呢，你说。")
+    session._spoken_at = time.monotonic() - 60
+
+    asyncio.run(session._run_turn())
+
+    assert len(calls) == 1
+
+
 def test_mute_expires_so_the_terminal_is_not_deaf(monkeypatch):
     """抢答窗口过了还没开口，说明人不在它跟前：不能一直压着。"""
     session = device_ws_module.DeviceSession(
