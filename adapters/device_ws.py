@@ -66,7 +66,12 @@ PLAYBACK_LEAD_SECONDS = 0.45
 # 打断（播报中喊「停」）：连续这么多毫秒的语音就送去识别一次。
 # 原来 300ms + 1.5 秒冷却，真机上喊几声「停」都赶不上一次识别（2026-11-30），
 # 缩短间隔、把窗口拉长，宁可多跑几次识别（RTF 0.03，一次几十毫秒）。
-BARGE_IN_SPEECH_MS = 200
+# 2026-12-01 真机又踩到一次：200ms 就送识别只拿到**半个音节**，「停」被识成「行」，
+# 连喊三声（240ms / 240ms / 240ms）才停。单字大约 350–450ms，等说完整再送。
+BARGE_IN_SPEECH_MS = 400
+# 但也不能死等 400ms：「停」短、用户说完就没了，静音后 `speech_ms` 不再增长。
+# 话已说完且超过这个时长（够一两个字）就送识别，别再攒。
+BARGE_IN_MIN_SPEECH_MS = 240
 # 识别没命中打断词之后的冷却：同一句话别反复送识别
 BARGE_IN_COOLDOWN_SECONDS = 1.0
 # 送去识别的音频长度：2.2 秒。窗口太短时用户那声「停」只占一小段，
@@ -78,6 +83,12 @@ INTERRUPT_WORDS = (
     "停", "别说了", "别说", "不用了", "不要了", "闭嘴", "打住", "安静",
 )
 INTERRUPT_EXCEPTIONS = ("别停", "不要停", "不用停")
+# 只剩一个字的「停」识别最不稳：整句合成时「停」都会被听成「平」，真机上一声
+# 「停」听成「行」（2026-12-01）。这几个是实测的常见结果，配合「很短的一声」
+# 才认，长句子里的「行」「听」不受影响。
+SHORT_STOP_LOOKALIKES = "停平皮听亭顶行挺定"
+# 一声「停」的语音时长上限：超过这个就不是「短促一声」，按普通内容处理
+SHORT_STOP_MS = 700
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
 # 唤醒应答的防重复窗口：detect 时已经答过「在呢」，紧接着转成一轮的「小马」
@@ -242,6 +253,20 @@ def _is_interrupt(text):
     if any(word in spoken for word in INTERRUPT_EXCEPTIONS):
         return False
     return any(word in spoken for word in INTERRUPT_WORDS)
+
+
+def _is_short_stop(text, speech_ms):
+    """很短的一声，识别成一个字时，是不是在喊停。
+
+    单字最容易被听错（「停」→「平」「行」），而播报中冒出一个孤零零的字，
+    除了「停」没有别的合理意思。长句子不适用——那里面的「行」「听」是正常内容。
+    """
+    core = "".join(
+        char for char in str(text or "")
+        if "\u4e00" <= char <= "\u9fff"
+    )
+    return (len(core) == 1 and core in SHORT_STOP_LOOKALIKES
+            and 0 < int(speech_ms or 0) <= SHORT_STOP_MS)
 
 
 def _normalize_speech(text):
@@ -669,23 +694,9 @@ class DeviceSession:
                     self._endpointer = None
             return
         self._remember_audio(chunk)
-        if not self._realtime or self._endpointer is None:
-            if not self._realtime and self._endpointer is not None:
-                # auto 模式（AEC 关掉时固件就报这个）：设备自己发 stop，我们不用它判
-                # 「说完了」，但**待机计时**还得知道这一帧有没有人说话。原来这里每帧
-                # 都 `_touch()`，等于永远不回待机——2026-12-01 真机：双击 BOOT 关 AEC
-                # 后一条提醒念完，设备一直卡在「聆听中」，麦克风常开。
-                try:
-                    self._endpointer.feed(chunk)
-                except Exception as exc:
-                    self.log.warning("VAD 出错（auto 模式只看说话帧）：%s", exc)
-                    self._endpointer = None
-                    self._touch()
-                else:
-                    if self._endpointer.speaking:
-                        self._touch()
-            elif not self._realtime:
-                # 没有 VAD 的兜底：只能每帧续命，宁可麦克风开着，也别把话切掉
+        if self._endpointer is None:
+            if not self._realtime:
+                # 没有 VAD 的 auto 模式：只能每帧续命，宁可麦克风开着，也别把话切掉
                 self._touch()
             else:
                 # 没有 VAD 时的兜底：攒够一段就先识别，总比一直不说话强
@@ -693,6 +704,9 @@ class DeviceSession:
                 if self._fallback_ms >= REALTIME_FALLBACK_MS:
                     self._start_turn()
             return
+        # VAD 两种模式都跑。auto 模式（AEC 关掉时固件报的）原以为设备会自己发 stop，
+        # 真机上它**从来不发**（2026-12-01：连续两次唤醒后只上行、不识别，15 秒后
+        # 回待机）。所以「说完了」一律由服务端判，设备真发 stop 时也照收（不冲突）。
         try:
             done = self._endpointer.feed(chunk)
         except Exception as exc:
@@ -741,7 +755,12 @@ class DeviceSession:
             self.log.warning("打断判断不可用：%s", exc)
             self._barge_in = None
             return
-        if self._barge_in.speech_ms < BARGE_IN_SPEECH_MS:
+        if self._barge_in.speech_ms < BARGE_IN_MIN_SPEECH_MS:
+            return
+        # 还在说：等这一声说完整（400ms）。已经安静下来（speaking=False）就别等了，
+        # 否则短促的「停」永远到不了 400ms，用户喊破嗓子也不打断。
+        if (self._barge_in.speech_ms < BARGE_IN_SPEECH_MS
+                and self._barge_in.speaking):
             return
         self._barge_task = asyncio.ensure_future(self._run_barge_in())
 
@@ -763,7 +782,7 @@ class DeviceSession:
         print("✋ 播报中听到：%s（%dms）" % (
             text or "（没听清）", speech_ms,
         ), flush=True)
-        if not _is_interrupt(text):
+        if not (_is_interrupt(text) or _is_short_stop(text, speech_ms)):
             # 不是喊停：冷却一会儿再听，别把同一句话反复送识别
             self._barge_cooldown_until = time.monotonic() + BARGE_IN_COOLDOWN_SECONDS
             return
@@ -943,7 +962,11 @@ class DeviceSession:
                     print("🤫 唤醒抢答：另一台先应答，这台（%s）先闭嘴" % (
                         self.session_id[:8],), flush=True)
             elif state == "stop":
-                # auto / manual 模式下设备自己判「说完了」
+                # auto / manual 模式下设备自己也会发 stop（按 BOOT、或它自己的 VAD 判完）。
+                # 服务端 VAD 往往已经起了同一轮——这时再起一次会把正在说的回复取消掉，
+                # 或者空跑一句「没听清」。还起过轮就照常跑（唤醒词那条路就是这么来的）。
+                if self._turn is not None and not self._turn.done():
+                    return
                 self._start_turn()
         elif kind == "abort":
             await self._cancel_turn()

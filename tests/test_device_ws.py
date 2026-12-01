@@ -1162,6 +1162,123 @@ def test_playback_audio_that_is_not_an_interrupt_keeps_playing():
     assert subtitles == ["第一句。", "第二句。"]
 
 
+def test_auto_mode_ends_the_turn_with_its_own_vad(monkeypatch):
+    """auto 模式（AEC 关掉时固件报的）设备**从不发 stop**：真机上连唤两次，只上行
+    音频、一句都没识别。所以「说完了」也要由服务端 VAD 判，不能等设备。"""
+    fake = _configure(monkeypatch, stub="今天天气怎么样")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(
+        server, "_new_endpointer", lambda **_kw: _FakeEndpointer(frames=3)
+    )
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "auto",
+            "session_id": session_id,
+        })
+        for _ in range(3):
+            ws.send_bytes(b"\x00" * 40)
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
+    assert "交电费" in spoken
+
+
+def test_device_stop_does_not_cancel_a_turn_our_vad_already_started():
+    """auto 模式下设备也会发 stop（按 BOOT、或它自己的 VAD）。服务端 VAD 已经起了
+    同一轮时再起一次，会把正在说的回复取消掉，或者空跑一句「没听清」。"""
+    session = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": ""}, stub_text="",
+    )
+    session.session_id = "s"
+
+    async def scenario():
+        started = asyncio.ensure_future(asyncio.sleep(5))
+        session._turn = started
+        await session._handle({
+            "type": "listen", "state": "stop", "session_id": "s",
+        })
+        assert not started.cancelled()
+        started.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_a_short_stop_that_already_ended_is_still_transcribed():
+    """「停」只有 240ms、说完就静音：不能死等 400ms 的完整音节，否则永远不打断。
+
+    2026-12-01 真机：200ms 就送识别只拿到半个音节，三声「停」被识成「行」。
+    """
+    websocket = _FakeWebSocket()
+
+    class _Brief(_FakeEndpointer):
+        @property
+        def speaking(self):
+            return False
+
+        @property
+        def speech_ms(self):
+            return device_ws_module.BARGE_IN_MIN_SPEECH_MS
+
+    session = device_ws_module.DeviceSession(
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""},
+        transcribe=lambda frames: "停",
+        barge_in=_Brief(frames=1),
+    )
+    session.session_id = "s"
+    session._rx_frames = 1
+
+    async def scenario():
+        session._feed_barge_in(b"\x00" * 40)
+        if session._barge_task is not None:
+            await session._barge_task
+
+    asyncio.run(scenario())
+
+    assert any(payload.get("state") == "stop" for payload in websocket.sent
+               if payload["type"] == "tts")
+
+
+def test_the_word_must_be_complete_before_transcribing():
+    """还在说的时候要等够 400ms：200ms 那次只拿到半个音节。"""
+
+    class _Speaking(_FakeEndpointer):
+        @property
+        def speaking(self):
+            return True
+
+        @property
+        def speech_ms(self):
+            return 240
+
+    websocket = _FakeWebSocket()
+    session = device_ws_module.DeviceSession(
+        websocket, lambda text, speaker=None, tools=None, execute=None, task_id=None, item_id=None, on_delta=None: {"reply": ""},
+        transcribe=lambda frames: "停",
+        barge_in=_Speaking(frames=1),
+    )
+    session.session_id = "s"
+
+    session._feed_barge_in(b"\x00" * 40)
+
+    assert session._barge_task is None
+
+
+def test_single_syllable_stop_is_recognised_by_its_usual_mishearing():
+    """单声「停」最容易被听成「平」「行」：很短的一声且只有一个字时照样认作喊停。"""
+    assert device_ws_module._is_short_stop("平。", 360)
+    assert device_ws_module._is_short_stop("行", 240)
+    assert device_ws_module._is_short_stop("停", 480)
+    # 长了就不是「短促一声」，别把正常说话里的字当喊停
+    assert not device_ws_module._is_short_stop("行", 1200)
+    assert not device_ws_module._is_short_stop("今天天气怎么样", 400)
+    assert not device_ws_module._is_short_stop("。", 300)
+
+
 def test_interrupt_words_are_recognised_but_not_their_negation():
     assert device_ws_module._is_interrupt("停")
     assert device_ws_module._is_interrupt("停下来")
