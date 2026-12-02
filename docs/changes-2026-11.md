@@ -3161,3 +3161,12 @@ README 另补四条已完成（设备语音自建、多端投递、整链软测�
   一模一样——schemas 和注册顺序都没动，符合预期。部署时顺手把服务器上历史遗留的 652 个
   root 文件 chown 回 xiaoma（之前用 sudo 部署留下的，git fetch 报 insufficient permission
   for adding an object 就是它），以后统一用 xiaoma 自己跑 scripts/deploy_server.sh。
+
+- **第三刀：看板/统计聚合搬进 pi/views.py**（server.py 2468 → 2096 行）。搬的是
+  device_snapshot / stats_sync / weather_snapshot / home_snapshot / oard_sync /
+  
+untime_sync / display_sync 和它们的三个常量、两个缓存，签名第一个参数多一个 srv
+  （和 uild(srv) 同一套引用读）。测试里 patch 的位置跟着从 server._weather_snapshot
+  改成 pi_views.weather_snapshot；顺带删掉 8 个搬完后没人用的 import。
+  这次改完 server.py 的剩余体量主要在 lifespan（147 行）、设备 WS/OTA/MCP（约 250 行）
+  和提醒循环（约 450 行），都不适合再机械搬。

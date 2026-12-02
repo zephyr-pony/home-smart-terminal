@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
+from api import views as api_views
 from agent.clarify import Clarifier
 from assistant import Assistant
 from domain.facts import Facts
@@ -2079,8 +2080,8 @@ def _board_space(assistant_obj):
 
 
 def test_board_collects_today_only(monkeypatch):
-    monkeypatch.setattr(server, "_board_cache", {})
-    monkeypatch.setattr(server, "_weather_cache", {"at": 0.0, "data": None})
+    monkeypatch.setattr(api_views, "_board_cache", {})
+    monkeypatch.setattr(api_views, "_weather_cache", {"at": 0.0, "data": None})
     assistant_obj = _BoardAssistant()
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     assistant_obj.tasks.add("交物业费", due_at=today.isoformat(), mode="soft")
@@ -2088,7 +2089,7 @@ def test_board_collects_today_only(monkeypatch):
     assistant_obj.items.add("牛奶", expiry_date=(today - timedelta(days=1)).strftime("%Y-%m-%d"))
     assistant_obj.memory.store("酸奶 8月5号过期")
 
-    board = server._board_sync(_board_space(assistant_obj))
+    board = api_views.board_sync(server, _board_space(assistant_obj))
 
     assert board["ok"] is True
     titles = [task["title"] for task in board["today"]["tasks"]]
@@ -2102,23 +2103,23 @@ def test_board_collects_today_only(monkeypatch):
 
 
 def test_board_cache_can_be_bypassed_after_an_action(monkeypatch):
-    monkeypatch.setattr(server, "_board_cache", {})
-    monkeypatch.setattr(server, "_weather_cache", {"at": 0.0, "data": None})
+    monkeypatch.setattr(api_views, "_board_cache", {})
+    monkeypatch.setattr(api_views, "_weather_cache", {"at": 0.0, "data": None})
     assistant_obj = _BoardAssistant()
     space = _board_space(assistant_obj)
-    first = server._board_sync(space)
+    first = api_views.board_sync(server, space)
 
     assistant_obj.tasks.add("新任务", due_at=datetime.now().isoformat())
-    assert server._board_sync(space) is first      # 30 秒内直接吃缓存
+    assert api_views.board_sync(server, space) is first      # 30 秒内直接吃缓存
 
-    refreshed = server._board_sync(space, force=True)
+    refreshed = api_views.board_sync(server, space, force=True)
     assert refreshed is not first
     assert any(task["title"] == "新任务" for task in refreshed["today"]["tasks"])
 
 
 def test_board_endpoint_returns_payload(monkeypatch):
     monkeypatch.setattr(server, "API_TOKEN", "")
-    monkeypatch.setattr(server, "_board_cache", {})
+    monkeypatch.setattr(api_views, "_board_cache", {})
     monkeypatch.setattr(server, "assistant", _BoardAssistant())
     client = TestClient(server.app)
 
@@ -2149,14 +2150,14 @@ def test_weather_cache_refreshes_when_city_changes(monkeypatch):
         weather = fake
 
     monkeypatch.setattr(server, "assistant", _Assistant())
-    monkeypatch.setattr(server, "_weather_cache", {"at": 0.0, "data": None})
+    monkeypatch.setattr(api_views, "_weather_cache", {"at": 0.0, "data": None})
 
-    assert server._weather_snapshot()["city"] == "烟台"
-    assert server._weather_snapshot()["city"] == "烟台"
+    assert api_views.weather_snapshot(server)["city"] == "烟台"
+    assert api_views.weather_snapshot(server)["city"] == "烟台"
     assert fake.calls == 1
 
     fake.city = "杭州"
-    assert server._weather_snapshot()["city"] == "杭州"
+    assert api_views.weather_snapshot(server)["city"] == "杭州"
     assert fake.calls == 2
 
 
@@ -2201,7 +2202,7 @@ def test_display_payload_has_weather_and_most_urgent(monkeypatch):
     monkeypatch.setattr(server, "API_TOKEN", "")
     monkeypatch.setattr(server, "assistant", FakeAssistant())
     monkeypatch.setattr(server, "DISPLAY_TOKEN", "dsecret")
-    monkeypatch.setattr(server, "_weather_snapshot", lambda force=False: {
+    monkeypatch.setattr(api_views, "weather_snapshot", lambda srv, force=False: {
         "ok": True,
         "city": "烟台",
         "now": {"sky": "晴", "temp": 6, "feels": 4,
@@ -2232,16 +2233,16 @@ def test_display_lunar_line_degrades_when_unavailable(monkeypatch):
     from agent import lunar as lunar_mod
 
     monkeypatch.setattr(lunar_mod, "available", lambda: False)
-    assert server._lunar_text(datetime.now()) == ""
+    assert api_views.lunar_text(datetime.now()) == ""
 
     monkeypatch.setattr(lunar_mod, "available", lambda: True)
-    text = server._lunar_text(datetime.now())
+    text = api_views.lunar_text(datetime.now())
     assert text.startswith("农历") and "月" in text
 
 
 def test_weather_endpoint_reports_unconfigured(monkeypatch):
     monkeypatch.setattr(server, "API_TOKEN", "")
-    monkeypatch.setattr(server, "_weather_cache", {"at": 0.0, "data": None})
+    monkeypatch.setattr(api_views, "_weather_cache", {"at": 0.0, "data": None})
 
     class _NoWeather:
         weather = None

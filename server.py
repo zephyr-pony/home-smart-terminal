@@ -68,9 +68,6 @@ from config import (
     MEMORY_DISTILL_MAX_GROUPS,
     MEMORY_DISTILL_SUMMARY_CHARS,
     MEMORY_DISTILL_THRESHOLD,
-    PRINTER_MAX_PAGES,
-    PRINTER_NAME,
-    PRINTER_SERVER,
     PRINT_FILES_DIR,
     PROFILE_MINING_ENABLED,
     PUSH_ENABLED,
@@ -91,9 +88,6 @@ from config import (
     VAPID_SUBJECT,
 )
 from agent import wording
-from agent import thinking
-from agent import usage as usage_log
-from agent.dates import parse_date_text
 from agent.distill import MemoryDistiller, distillation_due
 from agent.profile_miner import ProfileMiner
 from adapters.printer import (
@@ -113,13 +107,11 @@ from adapters.device_ws import DeviceSession, ota_payload
 from domain.push import PushStore
 from domain.prints import PrintStore, STATUSES as PRINT_STATUSES
 from domain.space import (
-    DEFAULT_SPACE_ID, ensure_space, list_spaces, normalize_space_id, space_paths,
+    DEFAULT_SPACE_ID, ensure_space, normalize_space_id, space_paths,
 )
 from push_sender import WebPushSender
 from stt import STT
 from llm import LLM, build_decision_llm
-from memory import Memory
-from items import Items
 from tts import TTS
 from api import chat as api_chat, data as api_data, settings as api_settings, views as api_views
 
@@ -480,225 +472,8 @@ def _require_confirm(confirm):
         raise HTTPException(status_code=400, detail="需要确认删除")
 
 
-def _device_snapshot():
-    """设备语音链路的在线情况（概览页「设备」一栏用）。
-
-    只给连接数和丢弃计数：不读音频、不碰会话。`dropped_events` 是 SSE 队列满
-    时丢掉的提醒条数，非零说明有人收得比发得慢，值得看一眼。
-
-    多终端（D100）：顺手带上位置表，网页上能直接看到「客厅 / 卧室」和在不在线。
-    """
-    sessions = len(device_sessions)
-    online_ids = {
-        str(getattr(session, "device_id", "") or "") for session in device_sessions
-    }
-    rooms = []
-    devices = []
-    try:
-        store = assistant.clarifier.store
-        devices = store.list_devices()
-        for row in devices:
-            row["online"] = row.get("device_id") in online_ids
-        rooms = [row.get("room") for row in devices if row.get("room")]
-    except Exception:
-        devices = []
-    return {
-        "online": bool(sessions or _device_subscribers),
-        "sessions": sessions,          # 自建语音链路上在线的设备数（D96）
-        "channels": len(_device_subscribers),  # 回退栈（小智桥）的 SSE 订阅数
-        "dropped_events": dropped_events,
-        "rooms": rooms,                # 在线终端登记过的房间
-        "devices": devices,            # 位置表（含离线过的）
-    }
 
 
-def _stats_sync(space=None):
-    """统计当前空间；`space` 为空时按默认空间（提醒循环等内部调用）。"""
-    assistant_obj = space.assistant if space is not None else assistant
-    items_by_status = {
-        status: len(assistant_obj.items.list_all(status))
-        for status in ("active", "reminded", "expired")
-    }
-    tasks_by_type = {}
-    all_tasks = assistant_obj.tasks.list_all()
-    for task in all_tasks:
-        task_type = task.get("type") or "custom"
-        tasks_by_type[task_type] = tasks_by_type.get(task_type, 0) + 1
-    today = datetime.now().strftime("%Y-%m-%d")
-    due_today = sum(
-        1 for task in all_tasks
-        if task.get("status") in ("pending", "reminded")
-        and str(task.get("due_at") or "").startswith(today)
-    )
-    return {
-        "counts": {
-            "memories": assistant_obj.memory.count(),
-            "items": assistant_obj.items.count(),
-            "tasks": assistant_obj.tasks.count(),
-            "facts": assistant_obj.facts.count(),
-            "entities": len(assistant_obj.clarifier.store.list_entities()),
-        },
-        "items_by_status": items_by_status,
-        "tasks_by_type": tasks_by_type,
-        "tasks_by_status": {
-            status: assistant_obj.tasks.count(status)
-            for status in ("pending", "reminded", "done", "cancelled")
-        },
-        "due_today": due_today,
-        "due_items": assistant_obj.items.get_due(days=REMINDER_DAYS),
-        "due_tasks": assistant_obj.tasks.get_due(days=REMINDER_DAYS),
-        "device": _device_snapshot(),
-        "runtime": _runtime_sync(
-            space.dir if space is not None else DATA_DIR,
-            space.print_dir if space is not None else PRINT_FILES_DIR,
-        ),
-    }
-
-
-# ---------- 网页看板（D82）----------
-#
-# 看板是「一直开着」的页面，手机/平板每 60 秒问一次。所以：
-# - 一次请求拿全（今天要办的、家里、最近、天气），别让页面打四五个接口；
-# - 服务端各给一道缓存：看板 30 秒，天气 10 分钟（上游按小时更新，问太勤没意义）；
-# - 用户在看板上点了「办了/明天」，前端带 refresh=1 跳过缓存，看到的就是刚落的库。
-
-BOARD_CACHE_SECONDS = 30
-WEATHER_CACHE_SECONDS = 600
-
-_weather_cache = {"at": 0.0, "data": None}
-_weather_lock = threading.Lock()
-_board_cache = {}
-_board_lock = threading.Lock()
-
-
-def _weather_snapshot(force=False):
-    """天气快照（结构化）。失败也缓存 60 秒，别让页面每个请求都去打上游。"""
-    weather = getattr(assistant, "weather", None)
-    city = ""
-    if weather is not None:
-        try:
-            city = weather.city_for()
-        except Exception:
-            city = ""
-    now = time.time()
-    with _weather_lock:
-        cached = _weather_cache["data"]
-        if cached is not None:
-            age = now - _weather_cache["at"]
-            # 城市是运行时说的（D55）：换城市必须立刻重查，不能等 10 分钟缓存过期
-            if (_weather_cache.get("city", "") == city
-                    and not force
-                    and age < (60 if not cached.get("ok") else WEATHER_CACHE_SECONDS)):
-                return cached
-    if weather is None:
-        data = {"ok": False, "error": "天气服务还没配置"}
-    else:
-        data = weather.snapshot()
-    with _weather_lock:
-        _weather_cache["data"] = data
-        _weather_cache["at"] = time.time()
-        _weather_cache["city"] = city
-    return data
-
-
-def _home_snapshot(assistant_obj):
-    home = getattr(assistant_obj, "home", None)
-    snapshot = getattr(home, "snapshot", None)
-    if not callable(snapshot):
-        return {"configured": False, "devices": []}
-    try:
-        return snapshot()
-    except Exception as exc:
-        print("⚠️ 设备快照读取失败：%s" % exc)
-        return {"configured": False, "devices": [], "error": "设备读数暂时拿不到"}
-
-
-def _board_sync(space, force=False):
-    """看板数据：今天要办的 + 家里 + 最近 + 天气。"""
-    now = datetime.now()
-    if not force:
-        with _board_lock:
-            cached = _board_cache.get(space.id)
-        if cached and (time.time() - cached["at"]) < BOARD_CACHE_SECONDS:
-            return cached["data"]
-
-    assistant_obj = space.assistant
-    due_tasks = assistant_obj.tasks.get_due(days=0)
-    due_items = assistant_obj.items.get_due(days=0)
-
-    # 今天已经办掉的：看板折叠成一行「已办 N 件」，不然办完就消失像没发生过
-    done_today = []
-    try:
-        stamp = now.strftime("%Y-%m-%d")
-        for row in assistant_obj.tasks.list_all("done"):
-            if str(row.get("completed_at") or "")[:10] == stamp:
-                done_today.append({"id": row.get("id"), "title": row.get("title") or ""})
-    except Exception as exc:
-        print("⚠️ 今天已办任务读取失败：%s" % exc)
-
-    recent_memories = []
-    try:
-        for row in assistant_obj.memory.list_all(4):
-            recent_memories.append({
-                "id": row.get("id"),
-                "text": row.get("summary") or row.get("text") or "",
-                "time": row.get("time") or "",
-            })
-    except Exception as exc:
-        print("⚠️ 最近记忆读取失败：%s" % exc)
-
-    recent_prints = []
-    store = space.print_store
-    if store is not None:
-        try:
-            rows, _total = store.list("", "", 3, 0)
-            for row in rows:
-                recent_prints.append({
-                    "id": row.get("id"),
-                    "name": row.get("name") or "文件",
-                    "status": row.get("status") or "",
-                    "copies": row.get("copies") or 1,
-                    "created_at": row.get("created_at"),
-                })
-        except Exception as exc:
-            print("⚠️ 最近打印读取失败：%s" % exc)
-
-    data = {
-        "ok": True,
-        "space_id": space.id,
-        "at": now.isoformat(timespec="seconds"),
-        "today": {
-            "tasks": [
-                {
-                    "id": task.get("id"),
-                    "title": task.get("title") or "",
-                    "type": task.get("type") or "custom",
-                    "mode": task.get("mode") or "timely",
-                    "recur": task.get("recur") or "",
-                    "due_at": task.get("due_at") or "",
-                    "days_left": task.get("days_left"),
-                }
-                for task in due_tasks
-            ],
-            "items": [
-                {
-                    "id": item.get("id"),
-                    "name": item.get("name") or "",
-                    "expiry_date": item.get("expiry_date") or "",
-                    "days_left": item.get("days_left"),
-                }
-                for item in due_items
-            ],
-            "done": done_today[:5],
-        },
-        "home": _home_snapshot(assistant_obj),
-        "printer": assistant_obj.printer_status() if hasattr(assistant_obj, "printer_status") else {},
-        "recent": {"memories": recent_memories, "prints": recent_prints},
-        "weather": _weather_snapshot(),
-    }
-    with _board_lock:
-        _board_cache[space.id] = {"at": time.time(), "data": data}
-    return data
 
 
 def _audio_duration(path, ext):
@@ -2094,155 +1869,8 @@ async def healthz():
     return {"ok": True}
 
 
-def _runtime_sync(data_dir=None, print_dir=None):
-    """运行观察（D67）：跑多久、数据占多少、磁盘还剩多少。
-
-    只数空间目录顶层的库、打印目录和思考日志，不去 walk `work/`、`home/`
-    —— 那里可能有几百 MB 的 pip 包和模型，走一遍很慢且对判断没帮助。
-    """
-    data_dir = DATA_DIR if data_dir is None else data_dir
-    print_dir = PRINT_FILES_DIR if print_dir is None else print_dir
-    core_bytes = 0
-    for name in ("memory.db", "items.db", "tasks.db", "facts.db",
-                 "agent.db", "push.db", "prints.db", "dialogue.db",
-                 "thinking.jsonl", "usage.jsonl", "distill_state.json",
-                 "profile_mine_state.json"):
-        path = os.path.join(data_dir, name)
-        try:
-            core_bytes += os.path.getsize(path)
-        except OSError:
-            pass
-    print_files = 0
-    print_bytes = 0
-    try:
-        for entry in os.scandir(print_dir):
-            if entry.is_file(follow_symlinks=False):
-                print_files += 1
-                print_bytes += entry.stat().st_size
-    except OSError:
-        pass
-    try:
-        usage = shutil.disk_usage(data_dir)
-        total, free = usage.total, usage.free
-    except OSError:
-        total = free = 0
-    return {
-        "uptime_seconds": int(time.time() - started_at) if started_at else 0,
-        "core_mb": round(core_bytes / 1048576, 1),
-        "print_files": print_files,
-        "print_mb": round(print_bytes / 1048576, 1),
-        "disk_total_gb": round(total / 1073741824, 1),
-        "disk_free_gb": round(free / 1073741824, 1),
-    }
 
 
-def _lunar_text(day):
-    """待机屏那一行农历：「农历十月十四」+ 节气/节日（有才加）。
-
-    屏幕只有一行位置，所以由服务端拼好；缺 cnlunar 时返回空串，固件不显示这一行，
-    而不是显示一个猜的日子。
-    """
-    try:
-        from agent import lunar as lunar_mod
-        if not lunar_mod.available():
-            return ""
-        info = lunar_mod.day_info(day)
-        month = ("闰" if info.get("leap") else "") + (info.get("month_text") or "")
-        text = "农历" + month + (info.get("day_text") or "")
-        note = info.get("term") or ""
-        if not note and info.get("festivals"):
-            note = info["festivals"][0]
-        if note:
-            text += " · " + note
-        return text
-    except Exception as exc:
-        print("⚠️ 待机屏农历计算失败：%s" % exc)
-        return ""
-
-
-def _display_sync(space):
-    """设备待机屏（320×240）要的几行字：天气 + 今天最急的两件事。
-
-    不返回网页看板那一整包（设备、打印机、最近记忆）——屏幕放不下，也少泄露。
-    """
-    now = datetime.now()
-    weather = _weather_snapshot()
-    day = ((weather.get("days") or [{}])[0]) if weather.get("ok") else {}
-    current = weather.get("now") or {}
-    slim_weather = {
-        "ok": bool(weather.get("ok")),
-        "city": weather.get("city") or "",
-        "sky": current.get("sky") or day.get("sky") or "",
-        "temp": current.get("temp"),
-        "feels": current.get("feels"),
-        # 风向和风级分开取，缺哪个就少哪段，不拼「None」
-        "wind": " ".join(
-            str(part) for part in (current.get("wind_dir"), current.get("wind_level"))
-            if part
-        ),
-        "high": day.get("high"),
-        "low": day.get("low"),
-    }
-
-    entries = []
-    assistant_obj = space.assistant
-    try:
-        for task in assistant_obj.tasks.get_due(days=0):
-            entries.append({
-                "kind": "task",
-                "title": task.get("title") or "提醒",
-                "days_left": task.get("days_left"),
-                "due_at": task.get("due_at") or "",
-            })
-    except Exception as exc:
-        print("⚠️ 待机屏任务读取失败：%s" % exc)
-    try:
-        for item in assistant_obj.items.get_due(days=0):
-            entries.append({
-                "kind": "item",
-                "title": item.get("name") or "物品",
-                "days_left": item.get("days_left"),
-                "due_at": item.get("expiry_date") or "",
-            })
-    except Exception as exc:
-        print("⚠️ 待机屏物品读取失败：%s" % exc)
-
-    def when_text(entry):
-        left = entry.get("days_left")
-        if left is None:
-            return ""
-        if left < 0:
-            return "逾期 %d 天" % -left
-        if left == 0:
-            due = str(entry.get("due_at") or "")
-            if entry.get("kind") == "task" and "T" in due:
-                return "今天 %s" % due.split("T", 1)[1][:5]
-            return "今天到期"
-        return "%d 天后" % left
-
-    def has_time(entry):
-        return entry.get("kind") == "task" and "T" in str(entry.get("due_at") or "")
-
-    # 逾期越久越靠前；同一天里带具体时刻的（「今天 09:00」）排在只有日期的前面
-    entries.sort(key=lambda entry: (
-        entry.get("days_left") is None,
-        entry.get("days_left") or 0,
-        0 if has_time(entry) else 1,
-        entry.get("due_at") or "",
-    ))
-    # 屏幕只放得下两条；剩下的用「还有 N 件」交代，别让用户以为只有这两件
-    items = [{
-        "kind": entry["kind"],
-        "title": entry["title"],
-        "when": when_text(entry),
-    } for entry in entries[:2]]
-    return {
-        "ok": True,
-        "at": now.isoformat(timespec="seconds"),
-        "lunar": _lunar_text(now),
-        "weather": slim_weather,
-        "today": {"count": len(entries), "items": items},
-    }
 
 
 # ---------- 路由（拆到 api/，机械迁移，逻辑没动） ----------

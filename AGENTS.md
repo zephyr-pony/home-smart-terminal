@@ -536,20 +536,22 @@ pytest tests -q
 
 ### 路由拆分（`api/`，2026-12-01 起）
 
-`server.py` 从 3421 行降到 2468 行，按领域搬了四组：`api/views.py`（只读看板统计）、
-`api/data.py`（列表与增删改）、`api/settings.py`（配置与推送）、`api/chat.py`
-（`/api/ask` `/api/chat` `/api/voice` `/v1/chat/completions`，2026-12-02 搬）。
-规则只有三条：
+`server.py` 从 3421 行降到 2096 行，按领域搬了四组：`api/views.py`（只读看板统计，连同
+`stats_sync` / `board_sync` / `display_sync` 这些聚合函数）、`api/data.py`（列表与增删改）、
+`api/settings.py`（配置与推送）、`api/chat.py`（`/api/ask` `/api/chat` `/api/voice`
+`/v1/chat/completions`，2026-12-02 搬）。规则只有三条：
 
 - **每组导出 `build(srv)`，`srv` 是 server 模块对象**。不要写 `import server`：
   `python server.py` 启动时模块名是 `__main__`，`import server` 会再加载一份，状态就分裂了。
-- 组内读状态一律 `srv.assistant` / `srv.push_store` / `srv._stats_sync` 这种**引用读**，
+- 组内读状态一律 `srv.assistant` / `srv.push_store` / `srv.REMINDER_DAYS` 这种**引用读**，
   不能 `from server import assistant`（那是导入时的快照）。这样测试里
   `monkeypatch.setattr(server, "assistant", FakeAssistant())` 才照常生效。
-- helper（`_stats_sync` / `_board_sync` / `_page` / `_synthesize` / `_handle_voice_sync`
-  / `_chat_completion_stream`…）留在 `server.py`，新路由按需要 `srv.` 取——helper 不搬，
-  测试里 patch `server._synthesize` 才继续有效；新增的 API 路由优先加到这四个模块，
-  别再往 `server.py` 里堆。
+- **跨模块共用的 helper 留在 `server.py`**（`_synthesize` / `_handle_voice_sync` /
+  `_chat_completion_stream` / `_save_upload`…），新路由按需要 `srv.` 取——helper 不搬，
+  测试里 patch `server._synthesize` 才继续有效。
+  **只服务某一个 api 模块的聚合函数可以跟着搬过去**，约定签名第一个参数是 `srv`
+  （例：`api/views.py` 的 `stats_sync(srv, space)`），测试里改成 patch `api_views.X`。
+  新增的 API 路由优先加到这四个模块，别再往 `server.py` 里堆；
   新增模块要在 `server.py` 里 `app.include_router(<模块>.build(_server_module))`，
   位置决定路由注册顺序（路径有重叠时先注册的赢）。
 
