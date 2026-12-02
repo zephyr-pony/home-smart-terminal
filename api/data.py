@@ -6,12 +6,21 @@
 """
 
 import asyncio
-from typing import Optional
+import base64
+import io
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from agent import food as food_mod
+from agent import receipt as receipt_mod
 from agent.dates import parse_date_text
+
+# 小票照片压到这个边长再送模型：手机原图 4MB 上下，压完两三百 KB，
+# 票面文字照样认得出，接口也不会因为一张图慢上十几秒。
+RECEIPT_MAX_SIDE = 1600
+RECEIPT_MAX_BYTES = 12 * 1024 * 1024
 
 
 def build(srv):
@@ -73,6 +82,62 @@ def build(srv):
             "limit": limit,
             "offset": offset,
         }
+
+
+    @router.post("/api/food/receipt")
+    async def api_food_receipt(file: UploadFile = File(...),
+                               space: srv.Space = Depends(srv.current_space),
+                               _auth=Depends(srv.require_api_token)):
+        """小票照片 → 食材表（只预览，不写库；D103）。
+
+        写库要用户在看板上点一下才走 `/api/food/commit`：这张图是外面来的，
+        不能让一次识别顺手往正式表里塞 11 行。
+        """
+        if space.assistant is None:
+            raise HTTPException(status_code=503, detail="服务尚未就绪")
+        data = await file.read(RECEIPT_MAX_BYTES + 1)
+        if not data:
+            raise HTTPException(status_code=400, detail="图片是空的")
+        if len(data) > RECEIPT_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="图片太大，最多 12MB")
+        try:
+            image_url = await asyncio.to_thread(
+                _receipt_data_url, data, file.content_type,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=415, detail=str(exc))
+        try:
+            items = await asyncio.to_thread(
+                space.assistant.parse_receipt, [image_url],
+            )
+        except receipt_mod.ReceiptError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        except Exception as exc:
+            print("⚠️ 小票解析失败：%s" % exc)
+            raise HTTPException(
+                status_code=502, detail="小票没认出来，过一会儿再试一次？",
+            )
+        return {"ok": True, "items": items, "count": len(items)}
+
+
+    class FoodCommit(BaseModel):
+        items: List[dict] = []
+
+
+    @router.post("/api/food/commit")
+    async def api_food_commit(payload: FoodCommit,
+                              space: srv.Space = Depends(srv.current_space),
+                              _auth=Depends(srv.require_api_token)):
+        """预览里点「记上」：这一下才算用户确认，落库仍走提案。"""
+        if space.assistant is None:
+            raise HTTPException(status_code=503, detail="服务尚未就绪")
+        rows = _clean_food_rows(payload.items)
+        if not rows:
+            raise HTTPException(status_code=400, detail="没有能记的食材")
+        result = await asyncio.to_thread(space.assistant.add_food_items, rows)
+        out = {"ok": True}
+        out.update(result)
+        return out
 
 
     @router.get("/api/tasks")
@@ -269,3 +334,70 @@ def build(srv):
         return {"ok": True, "task": task}
 
     return router
+
+
+def _receipt_data_url(data, content_type="image/jpeg"):
+    """小票图 → data URL：先压到 1600px 边长。
+
+    压缩失败就原样送（上限已经卡过）；但 PIL 明确说「这不是图」时直接拒，
+    不然把一段乱码当图片送模型，等它回一句「没看清」，用户还以为是自己拍糊了。
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return _raw_data_url(data, content_type)
+    try:
+        image = Image.open(io.BytesIO(data))
+        image = image.convert("RGB")
+        image.thumbnail((RECEIPT_MAX_SIDE, RECEIPT_MAX_SIDE))
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=85)
+    except (OSError, ValueError):
+        # UnidentifiedImageError 也是 OSError：打不开就是「不是图」，别硬送模型
+        raise ValueError("这不是一张图片，换一张小票照片试试")
+    except Exception as exc:
+        print("⚠️ 小票图片压缩失败（用原图）：%s" % exc)
+        return _raw_data_url(data, content_type)
+    return "data:image/jpeg;base64," + base64.b64encode(
+        buf.getvalue()
+    ).decode("ascii")
+
+
+def _raw_data_url(data, content_type):
+    mime = (content_type or "image/jpeg").split(";")[0].strip()
+    if not mime.startswith("image/"):
+        mime = "image/jpeg"
+    return "data:%s;base64," % mime + base64.b64encode(data).decode("ascii")
+
+
+def _clean_food_rows(items):
+    """预览提交上来的行：只留认识的字段，日期必须是合法日期（客户端不可信）。
+
+    日期容差给到「昨天到两年后」：冷冻品标一年很正常，标 2038 年多半是认错了。
+    """
+    rows = []
+    seen = set()
+    for item in (items or [])[:receipt_mod.MAX_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        name = food_mod.clean_name(item.get("name"))
+        if not name or len(name) > receipt_mod.MAX_NAME_CHARS or name in seen:
+            continue
+        expiry = str(item.get("expiry_date") or "").strip()[:10]
+        left = food_mod.days_left(expiry) if expiry else None
+        if left is None or left < -1 or left > 730:
+            expiry = ""
+        keep_from = str(item.get("keep_from") or "").strip()[:10]
+        if keep_from and food_mod.days_left(keep_from) is None:
+            keep_from = ""
+        seen.add(name)
+        rows.append({
+            "name": name,
+            "spec": str(item.get("spec") or "").strip()[:20],
+            "category": str(item.get("category") or "").strip()[:20],
+            "storage": str(item.get("storage") or "").strip()[:80],
+            "keep_from": keep_from,
+            "expiry_date": expiry,
+            "action": str(item.get("action") or "").strip()[:120],
+        })
+    return rows

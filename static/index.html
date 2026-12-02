@@ -281,6 +281,8 @@ html, body {
   color: var(--accent); font-size: 12px; cursor: pointer;
 }
 .small-btn.danger { color: var(--danger); }
+/* 主操作（小票预览的「记上」）：和看板上的「办好了」一致，别让人在两个灰按钮里挑 */
+.small-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff8f2; font-weight: 650; }
 .small-btn:disabled { opacity: .45; cursor: default; }
 /* 设置页的数据库路径收进折叠块：六行绝对路径平时没用，排查时才展开 */
 .db-files { margin-top: 6px; }
@@ -538,6 +540,47 @@ html, body {
   margin-top: 8px; text-align: center; font-size: 12px;
   color: var(--accent); letter-spacing: .02em;
 }
+
+/* 食材表（D103）：宽屏一张表铺满整行，窄屏收成「品项 + 剩余 + 处理动作」。
+   列宽按内容定死，处理动作那列吃掉剩下的空间——它会是最长的一段话。 */
+#card-food { grid-column: 1 / -1; }
+.food-head, .food-row {
+  display: grid; gap: 8px; align-items: baseline;
+  grid-template-columns: minmax(0, 1.5fr) 5rem minmax(0, 1.3fr) 6.5rem 4.6rem minmax(0, 1.7fr);
+}
+.food-head {
+  font-size: 11px; color: var(--text-secondary); letter-spacing: .04em;
+  padding-bottom: 6px; border-bottom: 1px solid var(--border);
+}
+.food-row { padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.food-row:first-of-type { border-top: 0; }
+.food-name { font-weight: 650; }
+.food-sub { display: none; color: var(--text-secondary); font-size: 12px; }
+.food-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.food-cell-keep, .food-cell-spec, .food-cell-storage { color: var(--text-secondary); font-size: 12px; }
+.food-cell-left { color: var(--accent); font-weight: 650; font-size: 12px; white-space: nowrap; }
+.food-cell-left.warn { color: var(--danger); }
+.food-cell-action { color: var(--text-secondary); font-size: 12px; }
+.food-empty { color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+.food-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.food-foot .muted { font-size: 12px; line-height: 1.5; }
+@media (max-width: 899px) {
+  .food-head { display: none; }
+  .food-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
+  .food-cell-spec, .food-cell-storage, .food-cell-keep { display: none; }
+  .food-cell-name { grid-column: 1; }
+  .food-cell-left { grid-column: 2; text-align: right; }
+  .food-cell-action { grid-column: 1 / -1; }
+  .food-sub { display: block; margin-top: 2px; }
+}
+/* 小票预览：勾掉不想要的，点「记上」才落库 */
+#food-modal .modal-card { width: min(100%, 720px); max-height: 86vh; display: flex; flex-direction: column; }
+#food-preview { overflow-y: auto; margin: 10px 0; flex: 1 1 auto; min-height: 0; }
+.food-pick { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--border); }
+.food-pick:first-child { border-top: 0; }
+.food-pick input { margin-top: 3px; flex: none; }
+.food-pick .pick-body { flex: 1; min-width: 0; font-size: 13px; }
+.food-pick .pick-meta { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
 @media (max-width: 899px) {
   /* 手机上让三张卡都落在屏幕里：家里/最近按自然高度、绝不内部滚，
      今天吃掉剩下的空间、自己内部滚动。网关接上后家里会多几行，
@@ -731,6 +774,15 @@ html, body {
             <div id="recent-list"></div>
           </section>
         </div>
+        <section class="bcard" id="card-food">
+          <h2>食材 <span id="food-note"></span></h2>
+          <div id="food-list"></div>
+          <div class="food-foot">
+            <button type="button" id="food-upload" class="small-btn">传小票</button>
+            <span class="muted">拍小票或截图，认出来先给你看，点了才记</span>
+            <input type="file" id="food-file" accept="image/*" class="hidden">
+          </div>
+        </section>
       </div>
     </section>
 
@@ -951,6 +1003,18 @@ html, body {
   </div>
 </div>
 
+<div id="food-modal" class="modal hidden">
+  <div class="modal-card">
+    <h3 class="view-title">这张小票我认出了 <span id="food-modal-count"></span></h3>
+    <div class="muted stat-detail">「可放到」是按品类估的，不是包装上的保质期；不对的可以取消勾选。</div>
+    <div id="food-preview"></div>
+    <div class="row-actions">
+      <button type="button" id="food-commit" class="small-btn primary">记上</button>
+      <button type="button" id="food-cancel" class="small-btn">算了</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function() {
   'use strict';
@@ -1033,6 +1097,15 @@ html, body {
   var homeList   = document.getElementById('home-list');
   var homeNote   = document.getElementById('home-note');
   var recentList = document.getElementById('recent-list');
+  var foodList   = document.getElementById('food-list');
+  var foodNote   = document.getElementById('food-note');
+  var foodUpload = document.getElementById('food-upload');
+  var foodFile   = document.getElementById('food-file');
+  var foodModal  = document.getElementById('food-modal');
+  var foodPreview = document.getElementById('food-preview');
+  var foodCommit = document.getElementById('food-commit');
+  var foodCancel = document.getElementById('food-cancel');
+  var foodModalCount = document.getElementById('food-modal-count');
   var chatSheet  = document.getElementById('chat-sheet');
   var chatBack   = document.getElementById('chat-back');
   var chatJump   = document.getElementById('chat-jump');
@@ -1578,6 +1651,139 @@ html, body {
     recentList.innerHTML = rows.join('');
   }
 
+  // ---- 食材：一次采购变成一张有期限的表（D103）----
+  // 「可放到」和剩余天数都由服务端按品类算好，这里只负责排版：
+  // 宽屏看整张表（大屏挂墙上），窄屏收成「品项 + 剩余 + 处理动作」。
+  function foodLeftText(left) {
+    if (left == null) return '未估';
+    if (left < 0) return '过期 ' + (-left) + ' 天';
+    if (left === 0) return '今天';
+    return '剩 ' + left + ' 天';
+  }
+
+  function foodRowHtml(row) {
+    var left = row.days_left;
+    var warn = left != null && left <= 1;
+    var sub = [row.spec, row.storage].filter(Boolean).join(' · ');
+    return '<div class="food-row">' +
+      '<div class="food-cell food-cell-name"><span class="food-name">' + esc(row.name) + '</span>' +
+        (sub ? '<span class="food-sub">' + esc(sub) + '</span>' : '') + '</div>' +
+      '<div class="food-cell food-cell-spec">' + esc(row.spec || '—') + '</div>' +
+      '<div class="food-cell food-cell-storage">' + esc(row.storage || '—') + '</div>' +
+      '<div class="food-cell food-cell-keep">' + esc(row.keep_text || '未估') + '</div>' +
+      '<div class="food-cell food-cell-left' + (warn ? ' warn' : '') + '">' +
+        esc(foodLeftText(left)) + '</div>' +
+      '<div class="food-cell food-cell-action">' + esc(row.action || '') + '</div>' +
+    '</div>';
+  }
+
+  function renderFood(board) {
+    var rows = board.food || [];
+    var soon = 0;
+    rows.forEach(function(row) {
+      if (row.days_left != null && row.days_left <= 1) soon++;
+    });
+    foodNote.textContent = !rows.length ? '' : (soon ? soon + ' 项该吃了' : rows.length + ' 项');
+    if (!rows.length) {
+      foodList.innerHTML = '<div class="food-empty">还没有食材。传一张小票，' +
+        '或者直接跟我说「买了生菜 450 克，放冷藏」。</div>';
+      return;
+    }
+    foodList.innerHTML = '<div class="food-head">' +
+      ['品项', '规格', '储存方式', '可放到', '剩余', '处理动作']
+        .map(function(title) { return '<div class="food-cell">' + title + '</div>'; })
+        .join('') + '</div>' + rows.map(foodRowHtml).join('');
+  }
+
+  // 小票 → 预览 → 点「记上」才落库。解析失败不写任何东西。
+  var receiptPicks = [];
+  var receiptBusy = false;
+
+  function foodErrorText(err) {
+    var status = Number(err && err.message);
+    if (status === 413) return '图片太大，换张小的或者裁一下';
+    if (status === 415) return '这不是图片，换一张小票照片试试';
+    if (status === 502) return '这张小票没认出来，换一张清楚点的';
+    if (status === 401 || status === 403) return '访问令牌无效，请先在上面填对令牌';
+    if (!status) return '连不上服务端，检查一下网络';
+    return '识别失败了（HTTP ' + status + '）';
+  }
+
+  function openReceiptPreview(items) {
+    receiptPicks = (items || []).map(function(row) {
+      return { row: row, on: true };
+    });
+    foodModalCount.textContent = receiptPicks.length + ' 项';
+    foodPreview.innerHTML = receiptPicks.map(function(pick, index) {
+      var row = pick.row;
+      var meta = [row.spec, row.storage].filter(Boolean).join(' · ');
+      var when = [row.keep_text || '未估', foodLeftText(row.days_left), row.action]
+        .filter(Boolean).join(' · ');
+      return '<label class="food-pick"><input type="checkbox" data-i="' + index + '" checked>' +
+        '<span class="pick-body"><span class="food-name">' + esc(row.name) + '</span>' +
+        (meta ? '<div class="pick-meta">' + esc(meta) + '</div>' : '') +
+        (when ? '<div class="pick-meta">' + esc(when) + '</div>' : '') + '</span></label>';
+    }).join('');
+    foodModal.classList.remove('hidden');
+  }
+
+  function closeReceiptPreview() {
+    foodModal.classList.add('hidden');
+    receiptPicks = [];
+  }
+
+  function readReceipt(file) {
+    if (!file || receiptBusy) return;
+    receiptBusy = true;
+    foodUpload.disabled = true;
+    foodUpload.textContent = '认一下…';
+    var body = new FormData();
+    body.append('file', file);
+    // 不设 Content-Type：浏览器自己带 boundary，手写会让服务端解析不到文件
+    apiFetch('/api/food/receipt', { method: 'POST', body: body })
+      .then(function(data) {
+        if (!data || !data.ok) throw new Error((data && data.detail) || '502');
+        openReceiptPreview(data.items || []);
+      })
+      .catch(function(err) {
+        showReminderBanner({ text: '小票没认出来：' + foodErrorText(err) }, true);
+      })
+      .then(function() {
+        receiptBusy = false;
+        foodUpload.disabled = false;
+        foodUpload.textContent = '传小票';
+        foodFile.value = '';
+      });
+  }
+
+  function commitReceipt() {
+    var rows = receiptPicks.filter(function(pick) { return pick.on; }).map(function(pick) {
+      var row = pick.row;
+      return {
+        name: row.name, spec: row.spec, category: row.category,
+        storage: row.storage, keep_from: row.keep_from,
+        expiry_date: row.expiry_date, action: row.action
+      };
+    });
+    if (!rows.length) { closeReceiptPreview(); return; }
+    foodCommit.disabled = true;
+    foodCommit.textContent = '记着呢…';
+    apiFetch('/api/food/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: rows })
+    }).then(function(data) {
+      closeReceiptPreview();
+      showReminderBanner({ text: (data && data.message) || '记好了' });
+      loadBoard(true);
+    }).catch(function(err) {
+      showReminderBanner({ text: '没记上：' + foodErrorText(err) }, true);
+    }).then(function() {
+      foodCommit.disabled = false;
+      foodCommit.textContent = '记上';
+    });
+  }
+
   // ---- 天气：顶栏一行，点开三天 ----
   var WX_ICONS = {
     sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>',
@@ -1646,6 +1852,7 @@ html, body {
       renderToday(data);
       renderHome(data);
       renderRecent(data);
+      renderFood(data);
       renderWeather(data.weather);
     }).catch(function(err) {
       if (!boardData) {
@@ -3341,6 +3548,26 @@ html, body {
       if (taps >= 3) { taps = 0; toggleDebugPanel(); }
     });
   })();
+
+  // ---- 食材：传小票 / 预览勾选 / 记上 ----
+  foodUpload.addEventListener('click', function() {
+    if (!receiptBusy) foodFile.click();
+  });
+  foodFile.addEventListener('change', function() {
+    readReceipt(foodFile.files && foodFile.files[0]);
+  });
+  foodCancel.addEventListener('click', closeReceiptPreview);
+  foodCommit.addEventListener('click', commitReceipt);
+  foodModal.addEventListener('click', function(event) {
+    if (event.target === foodModal) closeReceiptPreview();
+  });
+  // 勾选状态记在 receiptPicks 里，提交时只带勾上的
+  foodPreview.addEventListener('change', function(event) {
+    var input = event.target;
+    if (!input || input.type !== 'checkbox') return;
+    var index = parseInt(input.getAttribute('data-i'), 10);
+    if (receiptPicks[index]) receiptPicks[index].on = !!input.checked;
+  });
 
   // ---- 看板启动 ----
   tickClock();

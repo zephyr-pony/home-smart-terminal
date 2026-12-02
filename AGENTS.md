@@ -46,16 +46,18 @@
 | `agent/entities.py` | 实体管理：新增、改名、别名、列表 |
 | `agent/synonyms.py` | 检索同义词：户号/账号、燃气/煤气等归一，只影响查询 |
 | `agent/legacy.py` | 旧数据迁移：记忆分类、日期解析、迁移计划 |
+| `agent/food.py` | 食材保质期估算：品类 → 「可放到」窗口、储存方式、处理动作（D103，日期只在代码里算） |
+| `agent/receipt.py` | 小票 → 食材表：提示词、JSON 容错、洗掉非食品项（只解析不写库，D103） |
 | `server.py` | FastAPI 服务端：启动/依赖/提醒循环/设备语音/MCP，路由组在 `api/` |
 | `api/views.py` | 只读看板与统计路由：`/api/status` `/stats` `/board` `/weather` `/display` `/thinking` `/usage` `/prints` `/printer` `/dialogue` `/speakers` `/devices` `/profile` `/spaces` |
-| `api/data.py` | 列表与写入路由：记忆/物品/任务/事实/实体的查询、删除、任务完成/取消/改期 |
+| `api/data.py` | 列表与写入路由：记忆/物品/任务/事实/实体的查询、删除、任务完成/取消/改期，食材小票 `/api/food/receipt` `/api/food/commit` |
 | `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `api/chat.py` | 会话路由：`/api/ask`、`/api/chat`、`/api/voice`、`/v1/chat/completions`（2026-12-02 从 server.py 搬出） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
 | `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `channels`，`__init__.get_all_tools` 聚合 |
 | `llm.py` | OpenAI 兼容 `/chat/completions` 客户端（带 tools） |
 | `memory.py` | 记忆库：SQLite FTS5 + 中文逐字空格化检索 |
-| `items.py` | 物品库：SQLite（名称 / 到期日 / 提醒状态） |
+| `items.py` | 物品库：SQLite（名称 / 到期日 / 提醒状态，D103 起还存规格、品类、储存方式、处理动作） |
 | `config.py` | 集中配置，全部从 `.env` 加载 |
 | `stt.py` | FunASR SenseVoice 识别（模型懒加载） |
 | `tts.py` | Edge TTS 合成（CLI 播放 / 服务端返回 mp3 字节） |
@@ -599,6 +601,32 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 - 周期任务（`recur=daily/weekly/monthly`）**到点才提醒**，领取后滚到下一次并清 `reminded_at`（否则 24h 冷却会挡住第二天）；完成是跳过本次，取消才停整个系列；周期必须有具体时间，缺时间就追问，不替用户定。
 - SSE 事件格式：`data: {json}\n\n`，心跳为注释行；队列满时丢最旧并累加 `dropped_events`，不要静默丢。
 - 前端用 `fetch` 流式读取而非 `EventSource`（需要携带 `Authorization`）。
+
+### 食材表与小票（D103，2026-12-02）
+
+一次采购要变成一张**有期限的表**，不是一堆「牛奶 下周三」的记忆。
+
+- **分工钉死**：`agent/receipt.py` 只负责认出「买的是什么、多少克」；`agent/food.py`
+  按品类算「可放到」的窗口。**模型不许编日期**——只有票面/包装上明确印着才用那个日期
+  （`expiry_date`），早于今天的当认错丢掉。这条和 `agent/dates.py` 是同一条原则。
+- 品类 → 天数取**保守值**（叶菜 2–3 天、冷鲜肉 2–3 天、热带水果 3–5 天、乳品 7–10 天…）：
+  包装写的是「没开封、冷链完好」的期限，家里拆封、反复开关冰箱门都不是那个条件。
+  改这张表之前先想「放坏了谁负责」，宁可早吃，不要放坏。
+- 名字里认得出具体品类时盖过模型挑的大类（「阳光玫瑰青提」按浆果 5–7 天，不是水果 28 天）；
+  模型给的是具体品类（叶菜、冷冻）就听它的。
+- **只解析不写库**：`POST /api/food/receipt` 回预览；用户在看板上勾完点「记上」才走
+  `POST /api/food/commit` → `ProposalService.add_food_batch`。一批记**一条**审计
+  （`food_add`），不要 11 行记 11 条提案。同名食材**更新**（新日期、清 `reminded_at`、
+  状态退回 `active`），清单里不留两行。
+- 图不进库、不进记忆、日志不打内容；压到 1600px 再送模型（手机原图 4MB 会把接口拖慢）。
+- 看板：`/api/board` 的 `food` 一次给全（60 条内、按「可放到」排、没有日期的排最后），
+  剩余天数**服务端算**；宽屏 6 列整张表，窄屏收成「品项 + 剩余 + 处理动作」。
+  估算不出来的显示「未估」，不要编一个日子凑满。
+- 物品库新增列走 `items.py` 的 `MIGRATIONS`（`domain/migrate.py`，打开即升级 + 备份），
+  老数据不受影响；`_row_to_dict` 按列名映射并对缺列补 `None`，别改回按下标取。
+- **主动开口分两档**（用户 2026-12-02 定）：用户自己设的准点提醒照念；**系统自己惦记的事**
+  （食材快坏、没办完的事）**只推屏不念**——设备自言自语比不提醒更糟。物品提醒本来就是
+  `soft`（D81），这条是对「以后再加硬提醒」的约束。
 
 ### Web Push
 

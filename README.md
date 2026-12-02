@@ -239,7 +239,7 @@ docker compose up -d --build
 |---|---|---|
 | `/healthz` | GET | 探活，**不需要鉴权**，只回 `{"ok": true}`（容器/反代用） |
 | `/api/status` | GET | 状态、记忆/物品/任务数量和当前到期提醒（`due_items` / `due_tasks`）；`device_sessions` / `device_online` 看设备在不在线，`runtime` 里有运行时长、数据大小、磁盘剩余 |
-| `/api/board` | GET | 看板一次拿全：今天到期/逾期、已办、家里设备、打印机、最近记忆与打印、天气；30 秒缓存，`refresh=1` 跳过 |
+| `/api/board` | GET | 看板一次拿全：今天到期/逾期、已办、家里设备、打印机、最近事件、食材表、天气；30 秒缓存，`refresh=1` 跳过 |
 | `/api/display` | GET | ESP32 待机屏的只读数据：天气（含体感/风力）+ 农历 + 今天最急的两件事 + 还有几件；请求头 `X-Display-Token`，需在 `.env` 设 `DISPLAY_TOKEN` |
 | `/api/weather` | GET | 结构化天气（现在 + 三天），10 分钟缓存；还没设城市或上游失败回 `ok=false`，网页据此隐藏天气块 |
 | `/api/spaces` | GET | 已存在的空间（`X-Space-Id` 请求头选空间，不带 = 默认空间） |
@@ -254,7 +254,9 @@ docker compose up -d --build
 | `/api/prints` | GET | 打印历史：名字、时间、份数、结果、CUPS 任务号；`q` / `status` / `limit` / `offset` |
 | `/api/printer` | GET | 打印机状态：在线 / 队列 / 积压 / 原因（30 秒缓存，断电不会挂住页面） |
 | `/api/memories` | GET | 记忆列表，支持 `q` / `limit` / `offset` |
-| `/api/items` | GET | 物品列表，支持 `q` / `status` / `limit` / `offset` |
+| `/api/items` | GET | 物品列表，支持 `q` / `status` / `limit` / `offset`；食材那几列（规格 / 品类 / 储存 / 可放到 / 处理动作）一起返回 |
+| `/api/food/receipt` | POST | 上传小票照片（`file`，图片）→ 认出品项和保质期，**只回预览不写库**；图片压到 1600px 再送模型，不落盘 |
+| `/api/food/commit` | POST | 预览里勾完之后落库：`{items: [...]}`，日期在服务端重新校验；同名食材更新而不是新增 |
 | `/api/tasks` | GET | 任务列表，支持 `q` / `status` / `limit` / `offset` |
 | `/api/facts` | GET | 结构化事实列表 / 搜索，支持 `q` / `limit` / `offset` |
 | `/api/entities` | GET | 实体与别名列表，支持 `q` / `type` / `limit` / `offset` |

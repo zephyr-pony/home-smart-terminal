@@ -2,6 +2,10 @@
 
 与 memory（自然语言记忆）互补：物品到期信息存这里，精确匹配优先。
 线程安全：check_same_thread=False + RLock（仿 memory.py）。
+
+2026-12-02 起多记几列（规格 / 品类 / 储存方式 / 可放到起 / 处理动作），
+给「食材表」用：小票解析出来的东西要能显示成一张有期限的表，而不是只剩
+「名称 + 到期日」。老库靠 `domain/migrate.py` 补列，老数据不受影响。
 """
 import sqlite3
 import os
@@ -9,6 +13,35 @@ import threading
 from datetime import datetime, date, timedelta
 
 from config import ITEMS_DB_PATH
+from domain.migrate import add_column, ensure_schema
+
+# 食材表用到的列（顺序变了要同步 _row_to_dict）
+_FIELDS = (
+    "id", "name", "expiry_date", "status", "created_at",
+    "spec", "category", "storage", "keep_from", "action", "source",
+)
+_COLS = ", ".join(_FIELDS)
+
+# 可以随物品一起存的补充信息：都是展示用，不参与提醒判断
+_EXTRA_FIELDS = ("spec", "category", "storage", "keep_from", "action", "source")
+# 长度上限和接口那侧保持一致，别在这里悄悄截断用户的处理动作
+_EXTRA_LIMITS = {"spec": 20, "category": 20, "storage": 80, "action": 120, "source": 20}
+
+
+def _step_food_columns(conn):
+    """第 1 步：补上食材表那几列（老库里已经有就跳过）。"""
+    for column, declaration in (
+        ("spec", "TEXT"),        # 规格，如 450g
+        ("category", "TEXT"),    # 品类，如 叶菜
+        ("storage", "TEXT"),     # 储存方式
+        ("keep_from", "TEXT"),   # 可放到（最早那天）
+        ("action", "TEXT"),      # 处理动作
+        ("source", "TEXT"),      # 来路：receipt / manual
+    ):
+        add_column(conn, "items", column, declaration)
+
+
+MIGRATIONS = [_step_food_columns]
 
 
 class Items:
@@ -21,6 +54,8 @@ class Items:
         self._lock = threading.RLock()
         self.conn = sqlite3.connect(db_path or ":memory:", check_same_thread=False)
         self._create_schema()
+        # 动结构走迁移（会先备份）：老库升级、新库从零建都走同一条路
+        ensure_schema(self.conn, "items", MIGRATIONS, db_path)
         self.conn.commit()
 
     def _create_schema(self):
@@ -56,18 +91,64 @@ class Items:
             raise ValueError("物品名称不能为空")
         return name, cls._validate_expiry(expiry_date)
 
-    def add(self, name, expiry_date=None):
+    @classmethod
+    def _extra(cls, fields):
+        """只留认识的补充字段；空串当没填，日期必须是合法 YYYY-MM-DD。"""
+        data = {}
+        for key in _EXTRA_FIELDS:
+            value = fields.get(key)
+            if key == "keep_from":
+                value = cls._validate_expiry(value)
+            else:
+                limit = _EXTRA_LIMITS.get(key, 60)
+                value = str(value or "").strip()[:limit] or None
+            data[key] = value
+        return data
+
+    def add(self, name, expiry_date=None, **fields):
         """添加一个物品。expiry_date: 'YYYY-MM-DD' 或 None。"""
         name, expiry_date = self._validate(name, expiry_date)
+        extra = self._extra(fields)
         ts = datetime.now().isoformat()
         with self._lock:
             cur = self.conn.execute(
-                "INSERT INTO items (name, expiry_date, status, created_at) VALUES (?, ?, 'active', ?)",
-                (name, expiry_date, ts),
+                "INSERT INTO items (name, expiry_date, status, created_at, "
+                "spec, category, storage, keep_from, action, source) "
+                "VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
+                (name, expiry_date, ts, extra["spec"], extra["category"],
+                 extra["storage"], extra["keep_from"], extra["action"],
+                 extra["source"]),
             )
             self.conn.commit()
             rid = cur.lastrowid
-        return {"id": rid, "name": name, "expiry_date": expiry_date, "status": "active"}
+        result = {"id": rid, "name": name, "expiry_date": expiry_date,
+                  "status": "active"}
+        result.update(extra)
+        return result
+
+    def update_food(self, item_id, expiry_date=None, **fields):
+        """整行改写：新日期 + 新的储存/处理动作，并把提醒状态退回 active。
+
+        小票重新拍一次、或者买了同名的第二份时走这里：清单里不出现两行，
+        新日期能重新提醒（否则旧的 reminded_at 会挡着）。
+        """
+        expiry_date = self._validate_expiry(expiry_date)
+        extra = self._extra(fields)
+        with self._lock:
+            cur = self.conn.execute(
+                "UPDATE items SET expiry_date=?, status='active', reminded_at=NULL, "
+                "spec=?, category=?, storage=?, keep_from=?, action=?, source=? "
+                "WHERE id=?",
+                (expiry_date, extra["spec"], extra["category"], extra["storage"],
+                 extra["keep_from"], extra["action"], extra["source"], item_id),
+            )
+            self.conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = self.conn.execute(
+                "SELECT %s FROM items WHERE id=?" % _COLS, (item_id,),
+            ).fetchone()
+        return self._row_to_dict(row)
 
     def find_active_by_name(self, name):
         """精确查同名且未结束的物品，用于同名合并（避免清单里出现两条牛奶）。"""
@@ -77,7 +158,7 @@ class Items:
         with self._lock:
             self._sync_expired_status_locked()
             row = self.conn.execute(
-                "SELECT id, name, expiry_date, status, created_at FROM items "
+                "SELECT " + _COLS + " FROM items "
                 "WHERE name=? AND status IN ('active', 'reminded') "
                 "ORDER BY id DESC LIMIT 1",
                 (name,),
@@ -97,7 +178,7 @@ class Items:
             if cur.rowcount <= 0:
                 return None
             row = self.conn.execute(
-                "SELECT id, name, expiry_date, status, created_at FROM items WHERE id=?",
+                "SELECT " + _COLS + " FROM items WHERE id=?",
                 (item_id,),
             ).fetchone()
         return self._row_to_dict(row)
@@ -113,7 +194,7 @@ class Items:
         with self._lock:
             self._sync_expired_status_locked()
             rows = self.conn.execute(
-                "SELECT id, name, expiry_date, status, created_at FROM items "
+                "SELECT " + _COLS + " FROM items "
                 "WHERE TRIM(name) = ? COLLATE NOCASE "
                 "ORDER BY created_at DESC, id DESC",
                 (name,),
@@ -191,7 +272,10 @@ class Items:
 
     @staticmethod
     def _row_to_dict(row):
-        return {"id": row[0], "name": row[1], "expiry_date": row[2], "status": row[3], "created_at": row[4]}
+        data = dict(zip(_FIELDS, row))
+        for key in _FIELDS[len(row):]:
+            data[key] = None
+        return data
 
     def get(self, item_id):
         """按 id 取一件物品（提醒绑定时用），不存在返回 None。"""
@@ -202,7 +286,7 @@ class Items:
         with self._lock:
             self._sync_expired_status_locked()
             row = self.conn.execute(
-                "SELECT id, name, expiry_date, status, created_at FROM items "
+                "SELECT " + _COLS + " FROM items "
                 "WHERE id=?",
                 (item_id,),
             ).fetchone()
@@ -214,13 +298,13 @@ class Items:
             self._sync_expired_status_locked()
             if status:
                 rows = self.conn.execute(
-                    "SELECT id, name, expiry_date, status, created_at FROM items "
+                    "SELECT " + _COLS + " FROM items "
                     "WHERE status=? ORDER BY created_at DESC, id DESC",
                     (status,),
                 ).fetchall()
             else:
                 rows = self.conn.execute(
-                    "SELECT id, name, expiry_date, status, created_at FROM items "
+                    "SELECT " + _COLS + " FROM items "
                     "ORDER BY created_at DESC, id DESC"
                 ).fetchall()
         return [self._row_to_dict(r) for r in rows]
@@ -233,9 +317,25 @@ class Items:
         with self._lock:
             self._sync_expired_status_locked()
             rows = self.conn.execute(
-                "SELECT id, name, expiry_date, status, created_at FROM items "
+                "SELECT " + _COLS + " FROM items "
                 "WHERE name LIKE ? ORDER BY created_at DESC, id DESC",
                 (f"%{keyword}%",),
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def list_food(self, limit=60):
+        """食材表：按「可放到」从近到远排，没有日期的排在最后。
+
+        只取还没被删掉的（`active` / `reminded` / `expired` 都算，过期了更该看见）；
+        没有到期日的（说不清什么时候坏的）也列出来，只是排在后面。
+        """
+        with self._lock:
+            self._sync_expired_status_locked()
+            rows = self.conn.execute(
+                "SELECT " + _COLS + " FROM items "
+                "ORDER BY (expiry_date IS NULL), expiry_date ASC, id ASC "
+                "LIMIT ?",
+                (int(limit or 60),),
             ).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
@@ -328,8 +428,7 @@ class Items:
         """按 id 删除物品，返回被删除的记录或 None。"""
         with self._lock:
             row = self.conn.execute(
-                "SELECT id, name, expiry_date, status, created_at "
-                "FROM items WHERE id=?",
+                "SELECT " + _COLS + " FROM items WHERE id=?",
                 (item_id,),
             ).fetchone()
             if not row:

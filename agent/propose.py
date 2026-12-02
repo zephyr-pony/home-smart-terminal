@@ -141,6 +141,68 @@ class ProposalService:
         )
         return message
 
+    def add_food_batch(self, rows, source="receipt"):
+        """小票解析出来的一批食材（D103）：用户在网页上点过「记上」才走到这里。
+
+        - 清单里还有同名的（买了新的一批）→ 更新日期和那几列，不留两行；
+        - 没有就新增；
+        - 一批只记一条审计：11 行记 11 条提案，用户看到的其实是一次确认。
+
+        不做 `_key` 去重：同一张小票连点两次会走「更新」分支，结果一样，
+        但审计里该有两次「记上」的记录，那是用户真的点了两次。
+        """
+        rows = list(rows or [])
+        if not rows:
+            return {"added": [], "updated": [], "failed": [],
+                    "message": "没有要记的东西"}
+        supports_food = hasattr(self.items, "update_food")
+        added, updated, failed = [], [], []
+        for row in rows:
+            name = str(row.get("name") or "").strip()
+            if not name:
+                continue
+            expiry_date = row.get("expiry_date") or None
+            extra = {
+                "spec": row.get("spec"), "category": row.get("category"),
+                "storage": row.get("storage"), "keep_from": row.get("keep_from"),
+                "action": row.get("action"), "source": row.get("source") or source,
+            }
+            try:
+                existing = None
+                if supports_food:
+                    existing = self.items.find_active_by_name(name)
+                if existing is not None:
+                    item = self.items.update_food(existing["id"], expiry_date, **extra)
+                    if item is not None:
+                        updated.append(item)
+                    else:
+                        failed.append(name)
+                elif supports_food:
+                    added.append(self.items.add(name, expiry_date, **extra))
+                else:
+                    added.append(self.items.add(name, expiry_date))
+            except ValueError as exc:
+                failed.append("%s（%s）" % (name, exc))
+
+        count = len(added) + len(updated)
+        if count:
+            message = "记了 %d 项食材" % count
+            if updated:
+                message += "（其中 %d 项是更新原来的）" % len(updated)
+        else:
+            message = "一项都没记上"
+        if failed:
+            message += "，%d 项没记成：%s" % (len(failed), "、".join(failed))
+        payload = {
+            "count": count,
+            "names": [row.get("name") for row in added + updated],
+            "failed": failed,
+            "source": source,
+        }
+        self._record("food_add", payload, "committed" if count else "rejected", message)
+        return {"added": added, "updated": updated, "failed": failed,
+                "message": message}
+
     def add_task(self, title, due_at=None, type="custom", recur="", mode="timely"):
         if self.tasks is None:
             return "任务模块未启用"

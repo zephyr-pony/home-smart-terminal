@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from agent import thinking, usage as usage_log
+from agent import food as food_mod
 from domain.space import list_spaces
 
 
@@ -547,6 +548,29 @@ def board_sync(srv, space, force=False):
     except Exception as exc:
         print("⚠️ 最近事件读取失败：%s" % exc)
 
+    # 食材（D103）：一次采购变成一张有期限的表，按「可放到」从近到远。
+    # 剩余天数在这里算，前端只管显示——日期口径只有 `agent/food.py` 一处。
+    food_rows = []
+    list_food = getattr(assistant_obj.items, "list_food", None)
+    if callable(list_food):
+        try:
+            for row in list_food(60):
+                food_rows.append({
+                    "id": row.get("id"),
+                    "name": row.get("name") or "",
+                    "spec": row.get("spec") or "",
+                    "category": row.get("category") or "",
+                    "storage": row.get("storage") or "",
+                    "keep_text": food_mod.display_range(
+                        row.get("keep_from"), row.get("expiry_date"),
+                    ),
+                    "expiry_date": row.get("expiry_date") or "",
+                    "days_left": food_mod.days_left(row.get("expiry_date")),
+                    "action": row.get("action") or "",
+                })
+        except Exception as exc:
+            print("⚠️ 食材表读取失败：%s" % exc)
+
     data = {
         "ok": True,
         "space_id": space.id,
@@ -578,6 +602,7 @@ def board_sync(srv, space, force=False):
         "home": home_snapshot(assistant_obj),
         "printer": assistant_obj.printer_status() if hasattr(assistant_obj, "printer_status") else {},
         "recent": {"events": recent_events},
+        "food": food_rows,
         "weather": weather_snapshot(srv),
     }
     with _board_lock:

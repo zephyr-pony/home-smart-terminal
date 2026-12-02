@@ -51,6 +51,7 @@ from agent.guard import (
 )
 from agent.home_watch import build_home_watch
 from agent.verify import SafeDelta, verify_reply
+from agent import receipt as receipt_mod
 from agent import wording
 from agent import shellguard
 from agent import untrusted
@@ -567,6 +568,36 @@ class Assistant:
             self._remember_observation(client_id, reply)
             return reply
         return "我这边没看清，你再说一遍？"
+
+    def parse_receipt(self, images, today=None):
+        """小票 → 食材表（只解析，不写库；D103）。
+
+        用户拍小票不是为了问「这上面写的什么」，而是为了「别让东西放坏」，
+        所以这条路不进口语回答，直接把票面整理成能落库的行，由网页预览确认。
+        图和 `describe_image` 一样只在内存里过一遍：不落盘、不进对话、不进记忆。
+        """
+        parts = [{"type": "text", "text": receipt_mod.USER_PROMPT}]
+        for url in (images or [])[:2]:  # 最多两张：一张票 + 一张补充图
+            if url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        messages = [
+            {"role": "system", "content": receipt_mod.SYSTEM_PROMPT},
+            {"role": "user", "content": parts},
+        ]
+        try:
+            data = self.llm.chat(messages, temperature=0.1, max_tokens=2000)
+            reply = (data["choices"][0]["message"].get("content") or "").strip()
+        except Exception as exc:
+            print("⚠️ 小票识别失败：%s" % exc)
+            raise receipt_mod.ReceiptError("小票没认出来，过一会儿再试一次？")
+        return receipt_mod.parse_reply(reply, today=today)
+
+    def add_food_items(self, rows):
+        """小票预览点过「记上」之后落库：写操作仍走提案，落库后作废热点快照。"""
+        result = self.proposals.add_food_batch(rows, source="receipt")
+        if result.get("added") or result.get("updated"):
+            self._invalidate_hot_contexts()
+        return result
 
     def _remember_observation(self, client_id, text):
         if not text or self.vision_context_seconds <= 0:
