@@ -52,7 +52,7 @@
 | `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `api/chat.py` | 会话路由：`/api/ask`、`/api/chat`、`/api/voice`、`/v1/chat/completions`（2026-12-02 从 server.py 搬出） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
-| `tools.py` | OpenAI function calling 工具注册表（schema + execute） |
+| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `channels`，`__init__.get_all_tools` 聚合 |
 | `llm.py` | OpenAI 兼容 `/chat/completions` 客户端（带 tools） |
 | `memory.py` | 记忆库：SQLite FTS5 + 中文逐字空格化检索 |
 | `items.py` | 物品库：SQLite（名称 / 到期日 / 提醒状态） |
@@ -302,7 +302,7 @@ pytest tests -q
 
 ### 工具注册
 
-- 新工具在 `tools.py` 用 `_build(...)` 注册，返回 `{"schema", "execute"}`；`assistant` 会自动聚合，核心循环不用改。
+- 新工具在对应领域的 `tools/<模块>.py` 里用 `_build(...)` 注册，返回 `{"schema", "execute"}`；`get_all_tools` 自动聚合，核心循环不用改。按主题放：记忆 `memory.py`、任务 `tasks.py`、物品 `items.py`、事实/画像/实体 `facts.py`、设备与天气 `home.py`、时间/算术/农历 `utility.py`、通用通道 `channels.py`；跨库检索放 `search.py`。
 - `execute(**kwargs)` 必须返回**字符串**（直接进 LLM 上下文）。
 - **工具描述也是代码（D75）**：只写真实能力和边界，不写「只有…才可用」「没有网络」这类没核实的话，
   也不许提已经删掉的工具（`file_process` 就这样让模型空调过）。删工具或改行为时，
@@ -310,7 +310,7 @@ pytest tests -q
 - 参数名与 JSON Schema 保持一致；`assistant` 会把 `memory_store` 的 `summary`、`memory_search` 的关键词提取进返回值，改动工具名/参数时注意同步。
 - `camera_look` 是摄像头入口的例外：照片在设备上，`execute` 只在没有摄像头的入口（CLI / 网页）被调用，回一句「看不到」。`/v1` 只在请求 `tools` 里出现 `self.camera.take_photo` 时才把它的 schema 给模型；模型一调用就转成 `device_call` 收尾，不执行、不落库、不写会话（写进去下一句会被带着继续拍）。
 - 小智会把设备工具名的点换成下划线（`self.camera.take_photo` → `self_camera_take_photo`）再给 LLM；`/v1` 回 `tool_calls` 时**必须用请求里那个名字**，用带点的原始名它查不到工具，拍照会静默失败。判断有没有摄像头也要按归一化后的名字比。
-- **服务端插件透传（结束会话）**：`/v1` 把请求 `tools` 里的 `handle_exit_intent` 原样交给模型（`Assistant.process_text(extra_tools=...)`），模型一调用就回 `tool_calls`，由**小智服务端自己执行**——它执行时置 `close_after_chat`，告别语播完就关连接，设备重连回待机。没有这条，说「再见」之后服务端不结束会话，设备就停在「聆听中」（2026-11-28 真机踩到）。透传工具不在本机执行，别在 `tools.py` 里再实现一个同名的。
+- **服务端插件透传（结束会话）**：`/v1` 把请求 `tools` 里的 `handle_exit_intent` 原样交给模型（`Assistant.process_text(extra_tools=...)`），模型一调用就回 `tool_calls`，由**小智服务端自己执行**——它执行时置 `close_after_chat`，告别语播完就关连接，设备重连回待机。没有这条，说「再见」之后服务端不结束会话，设备就停在「聆听中」（2026-11-28 真机踩到）。透传工具不在本机执行，别在 `tools/` 里再实现一个同名的。
 - `/v1` 里带 `image_url` 的请求走 `Assistant.describe_image`，不进 agent、不进记忆；图片只在内存里用一次，日志不打印 base64。描述本身在 `vision_context` 里留 `VISION_CONTEXT_SECONDS`（默认 180 秒）供下一句追问，过期即删、不进记忆库。
 - 打印（D61）：`printer_print` 只要有打印机就把 schema 给模型（D62 起不要求本轮先有附件，
   否则「run_python 生成文件再打印」走不通）；不经过 `execute`，确认后由

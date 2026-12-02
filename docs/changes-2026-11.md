@@ -3150,3 +3150,9 @@ README 另补四条已完成（设备语音自建、多端投递、整链软测�
   server.py 搬到 pi/chat.py（uild(srv) 那套不变，helper 留在原地、路由按引用读），
   server.py 2714 → 2468 行。测试全过（1074 passed）。搬的时候只做「加 srv. 前缀」，
   没有顺手改逻辑——这类搬移一旦混进改动，出问题就分不清是搬错了还是改错了。
+
+- **	ools/ 包**：	ools.py（1516 行）按领域拆成 	ools/ 包——common（造条目、夹参数、
+  日期说法）、memory、	asks、items、acts（事实/画像/实体）、search（跨库检索）、
+  home（设备/天气/摄像头/打印机）、utility（时间/算术/农历）、channels（读文件/跑代码/
+  上网/技能/子任务/思考开关），__init__.get_all_tools 原样聚合。工具 schema 一个字没动，
+  rom tools import ... 的用法也不变（测试一条没改）。
