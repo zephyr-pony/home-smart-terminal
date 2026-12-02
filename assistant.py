@@ -293,6 +293,8 @@ class Assistant:
         self.session_context_max_chars = SESSION_CONTEXT_MAX_CHARS
         # 热点上下文冻结快照（D58）：client_id -> {"text", "at"}，过期即重建
         self.hot_contexts = {}
+        # 数据版本号：写库之后 +1，看板缓存的 30 秒快照靠它作废
+        self.data_rev = 0
         self.hot_context_enabled = HOT_CONTEXT_ENABLED
         self.hot_context_max_chars = HOT_CONTEXT_MAX_CHARS
         self.hot_context_facts = HOT_CONTEXT_FACTS
@@ -592,9 +594,9 @@ class Assistant:
             raise receipt_mod.ReceiptError("小票没认出来，过一会儿再试一次？")
         return receipt_mod.parse_reply(reply, today=today)
 
-    def add_food_items(self, rows):
+    def add_items(self, rows):
         """小票预览点过「记上」之后落库：写操作仍走提案，落库后作废热点快照。"""
-        result = self.proposals.add_food_batch(rows, source="receipt")
+        result = self.proposals.add_item_batch(rows, source="receipt")
         if result.get("added") or result.get("updated"):
             self._invalidate_hot_contexts()
         return result
@@ -710,6 +712,8 @@ class Assistant:
         """
         with self._session_lock:
             self.hot_contexts.clear()
+            # 看板缓存靠这个版本号判断新旧：写库之后旧快照不能再被当成「30 秒内的新数据」
+            self.data_rev = getattr(self, "data_rev", 0) + 1
 
     def invalidate_hot_context(self):
         """外部写库之后调（网页采纳画像、脚本、后台任务），下一轮重建快照。"""

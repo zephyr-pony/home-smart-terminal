@@ -13,7 +13,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from agent import food as food_mod
+from agent import lifespan as life
 from agent import receipt as receipt_mod
 from agent.dates import parse_date_text
 
@@ -84,13 +84,13 @@ def build(srv):
         }
 
 
-    @router.post("/api/food/receipt")
-    async def api_food_receipt(file: UploadFile = File(...),
-                               space: srv.Space = Depends(srv.current_space),
-                               _auth=Depends(srv.require_api_token)):
-        """小票照片 → 食材表（只预览，不写库；D103）。
+    @router.post("/api/items/receipt")
+    async def api_items_receipt(file: UploadFile = File(...),
+                                space: srv.Space = Depends(srv.current_space),
+                                _auth=Depends(srv.require_api_token)):
+        """小票照片 → 物品表（只预览，不写库；D103）。
 
-        写库要用户在看板上点一下才走 `/api/food/commit`：这张图是外面来的，
+        写库要用户在看板上改完、点一下才走 `/api/items/commit`：这张图是外面来的，
         不能让一次识别顺手往正式表里塞 11 行。
         """
         if space.assistant is None:
@@ -120,21 +120,32 @@ def build(srv):
         return {"ok": True, "items": items, "count": len(items)}
 
 
-    class FoodCommit(BaseModel):
+    @router.get("/api/items/estimate")
+    async def api_items_estimate(name: str = "", spec: str = "",
+                                 space: srv.Space = Depends(srv.current_space),
+                                 _auth=Depends(srv.require_api_token)):
+        """给手动加的一行估期限（预览里改完名字就能看到「多久该处理」）。"""
+        name = life.clean_name(name)
+        if not name:
+            raise HTTPException(status_code=400, detail="先写个名字")
+        return {"ok": True, "item": life.plan(name, spec=spec)}
+
+
+    class ItemCommit(BaseModel):
         items: List[dict] = []
 
 
-    @router.post("/api/food/commit")
-    async def api_food_commit(payload: FoodCommit,
-                              space: srv.Space = Depends(srv.current_space),
-                              _auth=Depends(srv.require_api_token)):
+    @router.post("/api/items/commit")
+    async def api_items_commit(payload: ItemCommit,
+                               space: srv.Space = Depends(srv.current_space),
+                               _auth=Depends(srv.require_api_token)):
         """预览里点「记上」：这一下才算用户确认，落库仍走提案。"""
         if space.assistant is None:
             raise HTTPException(status_code=503, detail="服务尚未就绪")
-        rows = _clean_food_rows(payload.items)
+        rows = _clean_item_rows(payload.items)
         if not rows:
-            raise HTTPException(status_code=400, detail="没有能记的食材")
-        result = await asyncio.to_thread(space.assistant.add_food_items, rows)
+            raise HTTPException(status_code=400, detail="没有能记的东西")
+        result = await asyncio.to_thread(space.assistant.add_items, rows)
         out = {"ok": True}
         out.update(result)
         return out
@@ -370,34 +381,47 @@ def _raw_data_url(data, content_type):
     return "data:%s;base64," % mime + base64.b64encode(data).decode("ascii")
 
 
-def _clean_food_rows(items):
-    """预览提交上来的行：只留认识的字段，日期必须是合法日期（客户端不可信）。
+def _clean_item_rows(items):
+    """预览提交上来的行：只留认识的字段，期限由服务端重算（客户端不可信）。
 
-    日期容差给到「昨天到两年后」：冷冻品标一年很正常，标 2038 年多半是认错了。
+    用户可能在预览里改了名字、规格或日期：
+    - 日期给了、也在合理范围内 → 就按这个日期；
+    - 没给（新加的一行、或者改成了别的名字）→ 按品类/规格重新估；
+    - 「处理动作」不让客户端拼：从 `tip` 重新生成，日期前缀永远跟日期一致。
+
+    日期容差「昨天到两年后」：冷冻品标一年很正常，标 2038 年多半是认错了。
     """
     rows = []
     seen = set()
     for item in (items or [])[:receipt_mod.MAX_ITEMS]:
         if not isinstance(item, dict):
             continue
-        name = food_mod.clean_name(item.get("name"))
+        name = life.clean_name(item.get("name"))
         if not name or len(name) > receipt_mod.MAX_NAME_CHARS or name in seen:
             continue
+        spec = str(item.get("spec") or "").strip()[:20]
         expiry = str(item.get("expiry_date") or "").strip()[:10]
-        left = food_mod.days_left(expiry) if expiry else None
+        left = life.days_left(expiry) if expiry else None
         if left is None or left < -1 or left > 730:
             expiry = ""
-        keep_from = str(item.get("keep_from") or "").strip()[:10]
-        if keep_from and food_mod.days_left(keep_from) is None:
-            keep_from = ""
+        tip = str(item.get("tip") or "").strip()[:120]
+        plan = life.plan(
+            name, spec=spec,
+            category=str(item.get("category") or "").strip()[:20],
+            expiry_date=expiry,
+            storage=str(item.get("storage") or "").strip()[:80],
+            tip=tip,
+            allow_past=bool(expiry),   # 用户自己填的日期照收，小票认错的另说
+        )
         seen.add(name)
         rows.append({
             "name": name,
-            "spec": str(item.get("spec") or "").strip()[:20],
-            "category": str(item.get("category") or "").strip()[:20],
-            "storage": str(item.get("storage") or "").strip()[:80],
-            "keep_from": keep_from,
-            "expiry_date": expiry,
-            "action": str(item.get("action") or "").strip()[:120],
+            "spec": spec,
+            "kind": plan["kind"],
+            "category": plan["category"],
+            "storage": plan["storage"][:80],
+            "keep_from": plan["keep_from"],
+            "expiry_date": plan["expiry_date"],
+            "action": plan["action"][:120],
         })
     return rows

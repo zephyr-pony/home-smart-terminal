@@ -18,22 +18,23 @@ from domain.migrate import add_column, ensure_schema
 # 食材表用到的列（顺序变了要同步 _row_to_dict）
 _FIELDS = (
     "id", "name", "expiry_date", "status", "created_at",
-    "spec", "category", "storage", "keep_from", "action", "source",
+    "spec", "category", "storage", "keep_from", "action", "source", "kind",
 )
 _COLS = ", ".join(_FIELDS)
 
 # 可以随物品一起存的补充信息：都是展示用，不参与提醒判断
-_EXTRA_FIELDS = ("spec", "category", "storage", "keep_from", "action", "source")
+_EXTRA_FIELDS = ("spec", "category", "storage", "keep_from", "action", "source", "kind")
 # 长度上限和接口那侧保持一致，别在这里悄悄截断用户的处理动作
-_EXTRA_LIMITS = {"spec": 20, "category": 20, "storage": 80, "action": 120, "source": 20}
+_EXTRA_LIMITS = {"spec": 20, "category": 20, "storage": 80, "action": 120,
+                 "source": 20, "kind": 10}
 
 
 def _step_food_columns(conn):
-    """第 1 步：补上食材表那几列（老库里已经有就跳过）。"""
+    """第 1 步：补上物品表那几列（老库里已经有就跳过）。"""
     for column, declaration in (
         ("spec", "TEXT"),        # 规格，如 450g
         ("category", "TEXT"),    # 品类，如 叶菜
-        ("storage", "TEXT"),     # 储存方式
+        ("storage", "TEXT"),     # 储存方式 / 用法
         ("keep_from", "TEXT"),   # 可放到（最早那天）
         ("action", "TEXT"),      # 处理动作
         ("source", "TEXT"),      # 来路：receipt / manual
@@ -41,7 +42,15 @@ def _step_food_columns(conn):
         add_column(conn, "items", column, declaration)
 
 
-MIGRATIONS = [_step_food_columns]
+def _step_item_kind(conn):
+    """第 2 步：区分「会坏的」和「会用的」（food / supply）。
+
+    空值按食品处理（老数据都是食材），别为了一个标签回填整张表。
+    """
+    add_column(conn, "items", "kind", "TEXT")
+
+
+MIGRATIONS = [_step_food_columns, _step_item_kind]
 
 
 class Items:
@@ -113,11 +122,11 @@ class Items:
         with self._lock:
             cur = self.conn.execute(
                 "INSERT INTO items (name, expiry_date, status, created_at, "
-                "spec, category, storage, keep_from, action, source) "
-                "VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
+                "spec, category, storage, keep_from, action, source, kind) "
+                "VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)",
                 (name, expiry_date, ts, extra["spec"], extra["category"],
                  extra["storage"], extra["keep_from"], extra["action"],
-                 extra["source"]),
+                 extra["source"], extra["kind"]),
             )
             self.conn.commit()
             rid = cur.lastrowid
@@ -126,7 +135,7 @@ class Items:
         result.update(extra)
         return result
 
-    def update_food(self, item_id, expiry_date=None, **fields):
+    def update_item(self, item_id, expiry_date=None, **fields):
         """整行改写：新日期 + 新的储存/处理动作，并把提醒状态退回 active。
 
         小票重新拍一次、或者买了同名的第二份时走这里：清单里不出现两行，
@@ -137,10 +146,11 @@ class Items:
         with self._lock:
             cur = self.conn.execute(
                 "UPDATE items SET expiry_date=?, status='active', reminded_at=NULL, "
-                "spec=?, category=?, storage=?, keep_from=?, action=?, source=? "
+                "spec=?, category=?, storage=?, keep_from=?, action=?, source=?, kind=? "
                 "WHERE id=?",
                 (expiry_date, extra["spec"], extra["category"], extra["storage"],
-                 extra["keep_from"], extra["action"], extra["source"], item_id),
+                 extra["keep_from"], extra["action"], extra["source"],
+                 extra["kind"], item_id),
             )
             self.conn.commit()
             if cur.rowcount <= 0:
@@ -323,11 +333,11 @@ class Items:
             ).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
-    def list_food(self, limit=60):
-        """食材表：按「可放到」从近到远排，没有日期的排在最后。
+    def list_stock(self, limit=60):
+        """库存（食材 + 日用品）：按「该处理的日子」从近到远，没有日期的排最后。
 
-        只取还没被删掉的（`active` / `reminded` / `expired` 都算，过期了更该看见）；
-        没有到期日的（说不清什么时候坏的）也列出来，只是排在后面。
+        `active` / `reminded` / `expired` 都算，过期了更该看见；没有日期的
+        （说不清什么时候坏/什么时候换）也列出来，只是排在后面。
         """
         with self._lock:
             self._sync_expired_status_locked()
@@ -346,16 +356,17 @@ class Items:
             days: 未来几天内算"即将到期"
 
         Returns:
-            list[dict]: 每条含 days_left 字段（负数=已过期）
+            list[dict]: 每条含 days_left 字段（负数=已过期）和 kind（food/supply）
         """
         today = date.today()
         with self._lock:
             self._sync_expired_status_locked(today)
             rows = self.conn.execute(
-                "SELECT id, name, expiry_date, status FROM items WHERE expiry_date IS NOT NULL"
+                "SELECT id, name, expiry_date, status, kind FROM items "
+                "WHERE expiry_date IS NOT NULL"
             ).fetchall()
         result = []
-        for rid, name, exp, status in rows:
+        for rid, name, exp, status, kind in rows:
             try:
                 exp_date = date.fromisoformat(exp)
             except ValueError:
@@ -364,7 +375,7 @@ class Items:
             if days_left <= days:
                 result.append({
                     "id": rid, "name": name, "expiry_date": exp,
-                    "status": status, "days_left": days_left,
+                    "status": status, "kind": kind or "", "days_left": days_left,
                 })
         result.sort(key=lambda x: (x["days_left"], x["expiry_date"], x["id"]))
         return result
@@ -394,12 +405,12 @@ class Items:
         with self._lock:
             self._sync_expired_status_locked(today)
             rows = self.conn.execute(
-                "SELECT id, name, expiry_date, status FROM items "
+                "SELECT id, name, expiry_date, status, kind FROM items "
                 f"WHERE expiry_date IS NOT NULL AND {where}",
                 params,
             ).fetchall()
             claimed = []
-            for rid, name, exp, status in rows:
+            for rid, name, exp, status, kind in rows:
                 try:
                     exp_date = date.fromisoformat(exp)
                 except (TypeError, ValueError):
@@ -408,7 +419,8 @@ class Items:
                 if days_left <= days:
                     claimed.append({
                         "id": rid, "name": name, "expiry_date": exp,
-                        "status": status, "days_left": days_left,
+                        "status": status, "kind": kind or "",
+                        "days_left": days_left,
                     })
             if claimed:
                 ids = [c["id"] for c in claimed]

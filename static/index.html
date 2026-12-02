@@ -541,46 +541,64 @@ html, body {
   color: var(--accent); letter-spacing: .02em;
 }
 
-/* 食材表（D103）：宽屏一张表铺满整行，窄屏收成「品项 + 剩余 + 处理动作」。
+/* 库存表（D103）：宽屏一张表铺满整行，窄屏收成「品项 + 剩余 + 处理动作」。
    列宽按内容定死，处理动作那列吃掉剩下的空间——它会是最长的一段话。 */
-#card-food { grid-column: 1 / -1; }
-.food-head, .food-row {
+#card-stock { grid-column: 1 / -1; }
+.stock-head, .stock-row {
   display: grid; gap: 8px; align-items: baseline;
   grid-template-columns: minmax(0, 1.5fr) 5rem minmax(0, 1.3fr) 6.5rem 4.6rem minmax(0, 1.7fr);
 }
-.food-head {
+.stock-head {
   font-size: 11px; color: var(--text-secondary); letter-spacing: .04em;
   padding-bottom: 6px; border-bottom: 1px solid var(--border);
 }
-.food-row { padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
-.food-row:first-of-type { border-top: 0; }
-.food-name { font-weight: 650; }
-.food-sub { display: none; color: var(--text-secondary); font-size: 12px; }
-.food-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.food-cell-keep, .food-cell-spec, .food-cell-storage { color: var(--text-secondary); font-size: 12px; }
-.food-cell-left { color: var(--accent); font-weight: 650; font-size: 12px; white-space: nowrap; }
-.food-cell-left.warn { color: var(--danger); }
-.food-cell-action { color: var(--text-secondary); font-size: 12px; }
-.food-empty { color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
-.food-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-.food-foot .muted { font-size: 12px; line-height: 1.5; }
+.stock-row { padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.stock-row:first-of-type { border-top: 0; }
+.stock-name { font-weight: 650; }
+.stock-sub { display: none; color: var(--text-secondary); font-size: 12px; }
+.stock-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.stock-cell-keep, .stock-cell-spec, .stock-cell-storage { color: var(--text-secondary); font-size: 12px; }
+.stock-cell-left { color: var(--accent); font-weight: 650; font-size: 12px; white-space: nowrap; }
+.stock-cell-left.warn { color: var(--danger); }
+.stock-cell-action { color: var(--text-secondary); font-size: 12px; }
+.stock-empty { color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+.stock-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.stock-foot .muted { font-size: 12px; line-height: 1.5; }
 @media (max-width: 899px) {
-  .food-head { display: none; }
-  .food-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
-  .food-cell-spec, .food-cell-storage, .food-cell-keep { display: none; }
-  .food-cell-name { grid-column: 1; }
-  .food-cell-left { grid-column: 2; text-align: right; }
-  .food-cell-action { grid-column: 1 / -1; }
-  .food-sub { display: block; margin-top: 2px; }
+  .stock-head { display: none; }
+  .stock-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
+  .stock-cell-spec, .stock-cell-storage, .stock-cell-keep { display: none; }
+  .stock-cell-name { grid-column: 1; }
+  .stock-cell-left { grid-column: 2; text-align: right; }
+  .stock-cell-action { grid-column: 1 / -1; }
+  .stock-sub { display: block; margin-top: 2px; }
 }
-/* 小票预览：勾掉不想要的，点「记上」才落库 */
-#food-modal .modal-card { width: min(100%, 720px); max-height: 86vh; display: flex; flex-direction: column; }
-#food-preview { overflow-y: auto; margin: 10px 0; flex: 1 1 auto; min-height: 0; }
-.food-pick { display: flex; gap: 8px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--border); }
-.food-pick:first-child { border-top: 0; }
-.food-pick input { margin-top: 3px; flex: none; }
-.food-pick .pick-body { flex: 1; min-width: 0; font-size: 13px; }
-.food-pick .pick-meta { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+/* 小票预览：每一行都能改、能删，也能加一条；点「记上」才落库 */
+#stock-modal .modal-card { width: min(100%, 760px); max-height: 88vh; display: flex; flex-direction: column; }
+#stock-preview { overflow-y: auto; margin: 10px 0; flex: 1 1 auto; min-height: 0; }
+.stock-pick { padding: 10px 0; border-top: 1px solid var(--border); }
+.stock-pick:first-child { border-top: 0; }
+.pick-line { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.pick-line input[type="text"] { flex: 1 1 auto; min-width: 0; }
+.pick-line .pick-spec { flex: 0 0 6.5rem; }
+.pick-line input[type="date"] { flex: 0 0 9.5rem; }
+.pick-line .pick-tip { flex: 1 1 auto; }
+.pick-left { font-size: 12px; color: var(--accent); font-weight: 650; white-space: nowrap; }
+.pick-left.warn { color: var(--danger); }
+.pick-quick button {
+  border: 1px solid var(--border); background: var(--surface-alt);
+  color: var(--text-secondary); font-size: 12px; padding: 2px 8px;
+  border-radius: 999px; font-family: inherit; cursor: pointer;
+}
+.pick-del {
+  border: 0; background: none; color: var(--danger); font-size: 12px;
+  cursor: pointer; font-family: inherit; padding: 2px 4px;
+}
+.stock-pick input {
+  height: 34px; padding: 0 8px; font-size: 13px; font-family: inherit;
+  background: var(--input-bg); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
 @media (max-width: 899px) {
   /* 手机上让三张卡都落在屏幕里：家里/最近按自然高度、绝不内部滚，
      今天吃掉剩下的空间、自己内部滚动。网关接上后家里会多几行，
@@ -774,13 +792,14 @@ html, body {
             <div id="recent-list"></div>
           </section>
         </div>
-        <section class="bcard" id="card-food">
-          <h2>食材 <span id="food-note"></span></h2>
-          <div id="food-list"></div>
-          <div class="food-foot">
-            <button type="button" id="food-upload" class="small-btn">传小票</button>
-            <span class="muted">拍小票或截图，认出来先给你看，点了才记</span>
-            <input type="file" id="food-file" accept="image/*" class="hidden">
+        <section class="bcard" id="card-stock">
+          <h2>物品 <span id="stock-note"></span></h2>
+          <div id="stock-list"></div>
+          <div class="stock-foot">
+            <button type="button" id="stock-upload" class="small-btn">传小票</button>
+            <button type="button" id="stock-add" class="small-btn">加一条</button>
+            <span class="muted">拍小票或截图，认出来先给你看，改完点了才记</span>
+            <input type="file" id="stock-file" accept="image/*" class="hidden">
           </div>
         </section>
       </div>
@@ -1003,14 +1022,15 @@ html, body {
   </div>
 </div>
 
-<div id="food-modal" class="modal hidden">
+<div id="stock-modal" class="modal hidden">
   <div class="modal-card">
-    <h3 class="view-title">这张小票我认出了 <span id="food-modal-count"></span></h3>
-    <div class="muted stat-detail">「可放到」是按品类估的，不是包装上的保质期；不对的可以取消勾选。</div>
-    <div id="food-preview"></div>
+    <h3 class="view-title"><span id="stock-modal-title">这张小票我认出了</span> <span id="stock-modal-count"></span></h3>
+    <div class="muted stat-detail">「期限」是按品类和规格估的，不是包装上的保质期；打折临期的自己改日期，不想要的删掉。</div>
+    <div id="stock-preview"></div>
     <div class="row-actions">
-      <button type="button" id="food-commit" class="small-btn primary">记上</button>
-      <button type="button" id="food-cancel" class="small-btn">算了</button>
+      <button type="button" id="stock-add-row" class="small-btn">再加一条</button>
+      <button type="button" id="stock-commit" class="small-btn primary">记上</button>
+      <button type="button" id="stock-cancel" class="small-btn">算了</button>
     </div>
   </div>
 </div>
@@ -1097,15 +1117,18 @@ html, body {
   var homeList   = document.getElementById('home-list');
   var homeNote   = document.getElementById('home-note');
   var recentList = document.getElementById('recent-list');
-  var foodList   = document.getElementById('food-list');
-  var foodNote   = document.getElementById('food-note');
-  var foodUpload = document.getElementById('food-upload');
-  var foodFile   = document.getElementById('food-file');
-  var foodModal  = document.getElementById('food-modal');
-  var foodPreview = document.getElementById('food-preview');
-  var foodCommit = document.getElementById('food-commit');
-  var foodCancel = document.getElementById('food-cancel');
-  var foodModalCount = document.getElementById('food-modal-count');
+  var stockList  = document.getElementById('stock-list');
+  var stockNote  = document.getElementById('stock-note');
+  var stockUpload = document.getElementById('stock-upload');
+  var stockAddBtn = document.getElementById('stock-add');
+  var stockFile  = document.getElementById('stock-file');
+  var stockModal = document.getElementById('stock-modal');
+  var stockPreview = document.getElementById('stock-preview');
+  var stockCommit = document.getElementById('stock-commit');
+  var stockCancel = document.getElementById('stock-cancel');
+  var stockAddRow = document.getElementById('stock-add-row');
+  var stockModalCount = document.getElementById('stock-modal-count');
+  var stockModalTitle = document.getElementById('stock-modal-title');
   var chatSheet  = document.getElementById('chat-sheet');
   var chatBack   = document.getElementById('chat-back');
   var chatJump   = document.getElementById('chat-jump');
@@ -1496,15 +1519,24 @@ html, body {
   }
 
   function itemRow(item) {
-    var when = item.days_left < 0 ? { text: '过期', warn: true } : { text: '今天', warn: false };
+    var supply = item.kind === 'supply';
+    var left = item.days_left;
+    var when = left < 0
+      ? { text: supply ? '超了' : '过期', warn: true }
+      : { text: '今天', warn: false };
+    // 牙刷没有「过期」，只有「该换了」；按钮也跟着换词
+    var leftText = left < 0
+      ? (supply ? '超了 ' : '已过期 ') + (-left) + ' 天'
+      : (left === 0 ? '今天' : '剩 ' + left + ' 天');
     return '<div class="brow">' +
       '<div class="bwhen' + (when.warn ? ' warn' : '') + '">' + when.text + '</div>' +
       '<div class="bbody">' +
         '<div class="btitle">' + esc(item.name) + '</div>' +
-        '<div class="bmeta' + (item.days_left < 0 ? ' warn' : '') + '">' +
-          esc(fmtDay(item.expiry_date)) + ' · ' + esc(daysLeftText(item.days_left)) + '</div>' +
+        '<div class="bmeta' + (left < 0 ? ' warn' : '') + '">' +
+          esc(fmtDay(item.expiry_date)) + ' · ' + esc(leftText) + '</div>' +
         '<div class="bacts">' +
-          '<button data-act="item-delete" data-id="' + esc(item.id) + '" type="button">扔了</button>' +
+          '<button data-act="item-delete" data-id="' + esc(item.id) + '" type="button">' +
+            (supply ? '换了' : '扔了') + '</button>' +
         '</div>' +
       '</div></div>';
   }
@@ -1651,55 +1683,85 @@ html, body {
     recentList.innerHTML = rows.join('');
   }
 
-  // ---- 食材：一次采购变成一张有期限的表（D103）----
-  // 「可放到」和剩余天数都由服务端按品类算好，这里只负责排版：
+  // ---- 库存：一次采购/一次补货，变成一张有期限的表（D103）----
+  // 期限和剩余天数由服务端按品类/规格算好，这里只管排版：
   // 宽屏看整张表（大屏挂墙上），窄屏收成「品项 + 剩余 + 处理动作」。
-  function foodLeftText(left) {
+  function stockLeftText(kind, left) {
     if (left == null) return '未估';
-    if (left < 0) return '过期 ' + (-left) + ' 天';
+    if (left < 0) return (kind === 'supply' ? '超了 ' : '过期 ') + (-left) + ' 天';
     if (left === 0) return '今天';
     return '剩 ' + left + ' 天';
   }
 
-  function foodRowHtml(row) {
+  // 临期提醒的门槛不一样：食材当天就得吃，日用品提前一周告诉你该买了
+  function stockSoon(kind) {
+    return kind === 'supply' ? 7 : 1;
+  }
+
+  function daysLeftOf(dateStr) {
+    if (!dateStr) return null;
+    var day = new Date(String(dateStr).slice(0, 10) + 'T00:00:00');
+    if (isNaN(day.getTime())) return null;
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((day.getTime() - today.getTime()) / 86400000);
+  }
+
+  function todayPlus(days) {
+    var now = new Date();
+    var day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+    return day.getFullYear() + '-' + ('0' + (day.getMonth() + 1)).slice(-2) +
+      '-' + ('0' + day.getDate()).slice(-2);
+  }
+
+  function stockRowHtml(row) {
     var left = row.days_left;
-    var warn = left != null && left <= 1;
+    var warn = left != null && left <= stockSoon(row.kind);
     var sub = [row.spec, row.storage].filter(Boolean).join(' · ');
-    return '<div class="food-row">' +
-      '<div class="food-cell food-cell-name"><span class="food-name">' + esc(row.name) + '</span>' +
-        (sub ? '<span class="food-sub">' + esc(sub) + '</span>' : '') + '</div>' +
-      '<div class="food-cell food-cell-spec">' + esc(row.spec || '—') + '</div>' +
-      '<div class="food-cell food-cell-storage">' + esc(row.storage || '—') + '</div>' +
-      '<div class="food-cell food-cell-keep">' + esc(row.keep_text || '未估') + '</div>' +
-      '<div class="food-cell food-cell-left' + (warn ? ' warn' : '') + '">' +
-        esc(foodLeftText(left)) + '</div>' +
-      '<div class="food-cell food-cell-action">' + esc(row.action || '') + '</div>' +
+    return '<div class="stock-row">' +
+      '<div class="stock-cell stock-cell-name"><span class="stock-name">' + esc(row.name) + '</span>' +
+        (sub ? '<span class="stock-sub">' + esc(sub) + '</span>' : '') + '</div>' +
+      '<div class="stock-cell stock-cell-spec">' + esc(row.spec || '—') + '</div>' +
+      '<div class="stock-cell stock-cell-storage">' + esc(row.storage || '—') + '</div>' +
+      '<div class="stock-cell stock-cell-keep">' + esc(row.keep_text || '未估') + '</div>' +
+      '<div class="stock-cell stock-cell-left' + (warn ? ' warn' : '') + '">' +
+        esc(stockLeftText(row.kind, left)) + '</div>' +
+      '<div class="stock-cell stock-cell-action">' + esc(row.action || '') + '</div>' +
     '</div>';
   }
 
-  function renderFood(board) {
-    var rows = board.food || [];
-    var soon = 0;
+  function renderStock(board) {
+    var rows = board.stock || [];
+    var eat = 0;
+    var swap = 0;
     rows.forEach(function(row) {
-      if (row.days_left != null && row.days_left <= 1) soon++;
+      var left = row.days_left;
+      if (left == null || left > stockSoon(row.kind)) return;
+      if (row.kind === 'supply') swap++;
+      else eat++;
     });
-    foodNote.textContent = !rows.length ? '' : (soon ? soon + ' 项该吃了' : rows.length + ' 项');
+    var note = [];
+    if (eat) note.push(eat + ' 项该吃了');
+    if (swap) note.push(swap + ' 项该换了');
+    if (!note.length && rows.length) note.push(rows.length + ' 项');
+    stockNote.textContent = note.join(' · ');
     if (!rows.length) {
-      foodList.innerHTML = '<div class="food-empty">还没有食材。传一张小票，' +
-        '或者直接跟我说「买了生菜 450 克，放冷藏」。</div>';
+      stockList.innerHTML = '<div class="stock-empty">还没有记录。传一张小票，' +
+        '或者点「加一条」。</div>';
       return;
     }
-    foodList.innerHTML = '<div class="food-head">' +
-      ['品项', '规格', '储存方式', '可放到', '剩余', '处理动作']
-        .map(function(title) { return '<div class="food-cell">' + title + '</div>'; })
-        .join('') + '</div>' + rows.map(foodRowHtml).join('');
+    stockList.innerHTML = '<div class="stock-head">' +
+      ['品项', '规格', '存放', '期限', '剩余', '处理动作']
+        .map(function(title) { return '<div class="stock-cell">' + title + '</div>'; })
+        .join('') + '</div>' + rows.map(stockRowHtml).join('');
   }
 
-  // 小票 → 预览 → 点「记上」才落库。解析失败不写任何东西。
-  var receiptPicks = [];
-  var receiptBusy = false;
+  // 小票 → 可改的预览 → 点「记上」才落库。改名字/规格会重新估期限；
+  // 手动填的日期（打折临期）不会被估算盖掉。
+  var stockPicks = [];
+  var stockBusy = false;
 
-  function foodErrorText(err) {
+  function stockErrorText(err) {
     var status = Number(err && err.message);
     if (status === 413) return '图片太大，换张小的或者裁一下';
     if (status === 415) return '这不是图片，换一张小票照片试试';
@@ -1709,78 +1771,144 @@ html, body {
     return '识别失败了（HTTP ' + status + '）';
   }
 
-  function openReceiptPreview(items) {
-    receiptPicks = (items || []).map(function(row) {
-      return { row: row, on: true };
-    });
-    foodModalCount.textContent = receiptPicks.length + ' 项';
-    foodPreview.innerHTML = receiptPicks.map(function(pick, index) {
-      var row = pick.row;
-      var meta = [row.spec, row.storage].filter(Boolean).join(' · ');
-      var when = [row.keep_text || '未估', foodLeftText(row.days_left), row.action]
-        .filter(Boolean).join(' · ');
-      return '<label class="food-pick"><input type="checkbox" data-i="' + index + '" checked>' +
-        '<span class="pick-body"><span class="food-name">' + esc(row.name) + '</span>' +
-        (meta ? '<div class="pick-meta">' + esc(meta) + '</div>' : '') +
-        (when ? '<div class="pick-meta">' + esc(when) + '</div>' : '') + '</span></label>';
-    }).join('');
-    foodModal.classList.remove('hidden');
+  function newPick(row) {
+    row = row || {};
+    return {
+      name: row.name || '',
+      spec: row.spec || '',
+      kind: row.kind || '',
+      category: row.category || '',
+      storage: row.storage || '',
+      keep_from: row.keep_from || '',
+      expiry_date: String(row.expiry_date || '').slice(0, 10),
+      tip: row.tip || '',
+      manual: false,       // 用户自己填过日期：估算不许覆盖
+      tipEdited: false     // 用户自己改过「怎么吃/用」：估算也不许覆盖
+    };
   }
 
-  function closeReceiptPreview() {
-    foodModal.classList.add('hidden');
-    receiptPicks = [];
+  function pickHtml(pick, index) {
+    var left = daysLeftOf(pick.expiry_date);
+    var warn = left != null && left <= stockSoon(pick.kind);
+    return '<div class="stock-pick">' +
+      '<div class="pick-line">' +
+        '<input type="text" class="pick-name" data-i="' + index + '" placeholder="名称" value="' + esc(pick.name) + '">' +
+        '<input type="text" class="pick-spec" data-i="' + index + '" placeholder="规格" value="' + esc(pick.spec) + '">' +
+        '<button type="button" class="pick-del" data-i="' + index + '">删掉</button>' +
+      '</div>' +
+      '<div class="pick-line">' +
+        '<input type="date" class="pick-date" data-i="' + index + '" value="' + esc(pick.expiry_date) + '">' +
+        '<span class="pick-left' + (warn ? ' warn' : '') + '">' +
+          esc(stockLeftText(pick.kind, left)) + '</span>' +
+        '<span class="pick-quick">' +
+          '<button type="button" data-i="' + index + '" data-days="0">今天</button>' +
+          '<button type="button" data-i="' + index + '" data-days="1">明天</button>' +
+          '<button type="button" data-i="' + index + '" data-days="3">3 天后</button>' +
+        '</span>' +
+      '</div>' +
+      '<div class="pick-line">' +
+        '<input type="text" class="pick-tip" data-i="' + index + '" ' +
+          'placeholder="怎么吃 / 怎么用（别写日期）" value="' + esc(pick.tip) + '">' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderStockPreview() {
+    stockPreview.innerHTML = stockPicks.map(pickHtml).join('');
+    var named = stockPicks.filter(function(pick) {
+      return String(pick.name || '').trim();
+    }).length;
+    stockModalCount.textContent = named && stockModal.dataset.manual !== '1'
+      ? named + ' 项' : '';
+  }
+
+  function openStockPreview(rows, title) {
+    stockPicks = (rows || []).map(newPick);
+    var manual = !stockPicks.length;
+    if (manual) stockPicks = [newPick()];
+    stockModal.dataset.manual = manual ? '1' : '';
+    stockModalTitle.textContent = title || '这张小票我认出了';
+    renderStockPreview();
+    stockModal.classList.remove('hidden');
+  }
+
+  function closeStockPreview() {
+    stockModal.classList.add('hidden');
+    stockPicks = [];
+  }
+
+  // 改了名字/规格就重新估一次：估不出来就留着原来的日期，不编
+  function estimatePick(index) {
+    var pick = stockPicks[index];
+    if (!pick || !String(pick.name || '').trim()) { renderStockPreview(); return; }
+    apiFetch('/api/items/estimate?name=' + encodeURIComponent(pick.name) +
+             '&spec=' + encodeURIComponent(pick.spec || ''))
+      .then(function(data) {
+        if (!data || !data.ok || !data.item) return;
+        var item = data.item;
+        pick.kind = item.kind || pick.kind;
+        pick.category = item.category || '';
+        if (!pick.storage) pick.storage = item.storage || '';
+        if (!pick.tipEdited) pick.tip = item.tip || '';
+        if (!pick.manual) {
+          pick.expiry_date = String(item.expiry_date || '').slice(0, 10);
+          pick.keep_from = item.keep_from || '';
+        }
+        renderStockPreview();
+      })
+      .catch(function() { /* 估不出来不影响手动填 */ });
   }
 
   function readReceipt(file) {
-    if (!file || receiptBusy) return;
-    receiptBusy = true;
-    foodUpload.disabled = true;
-    foodUpload.textContent = '认一下…';
+    if (!file || stockBusy) return;
+    stockBusy = true;
+    stockUpload.disabled = true;
+    stockUpload.textContent = '认一下…';
     var body = new FormData();
     body.append('file', file);
     // 不设 Content-Type：浏览器自己带 boundary，手写会让服务端解析不到文件
-    apiFetch('/api/food/receipt', { method: 'POST', body: body })
+    apiFetch('/api/items/receipt', { method: 'POST', body: body })
       .then(function(data) {
         if (!data || !data.ok) throw new Error((data && data.detail) || '502');
-        openReceiptPreview(data.items || []);
+        openStockPreview(data.items || []);
       })
       .catch(function(err) {
-        showReminderBanner({ text: '小票没认出来：' + foodErrorText(err) }, true);
+        showReminderBanner({ text: '小票没认出来：' + stockErrorText(err) }, true);
       })
       .then(function() {
-        receiptBusy = false;
-        foodUpload.disabled = false;
-        foodUpload.textContent = '传小票';
-        foodFile.value = '';
+        stockBusy = false;
+        stockUpload.disabled = false;
+        stockUpload.textContent = '传小票';
+        stockFile.value = '';
       });
   }
 
-  function commitReceipt() {
-    var rows = receiptPicks.filter(function(pick) { return pick.on; }).map(function(pick) {
-      var row = pick.row;
+  function commitStock() {
+    var rows = stockPicks.filter(function(pick) {
+      return String(pick.name || '').trim();
+    }).map(function(pick) {
       return {
-        name: row.name, spec: row.spec, category: row.category,
-        storage: row.storage, keep_from: row.keep_from,
-        expiry_date: row.expiry_date, action: row.action
+        name: pick.name, spec: pick.spec, category: pick.category,
+        storage: pick.storage, keep_from: pick.keep_from,
+        expiry_date: pick.expiry_date || '', tip: pick.tip
       };
     });
-    if (!rows.length) { closeReceiptPreview(); return; }
-    foodCommit.disabled = true;
-    foodCommit.textContent = '记着呢…';
-    apiFetch('/api/food/commit', {
+    if (!rows.length) { closeStockPreview(); return; }
+    stockCommit.disabled = true;
+    stockCommit.textContent = '记着呢…';
+    apiFetch('/api/items/commit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: rows })
     }).then(function(data) {
-      closeReceiptPreview();
+      closeStockPreview();
       showReminderBanner({ text: (data && data.message) || '记好了' });
       loadBoard(true);
     }).catch(function(err) {
-      showReminderBanner({ text: '没记上：' + foodErrorText(err) }, true);
+      showReminderBanner({ text: '没记上：' + stockErrorText(err) }, true);
     }).then(function() {
-      foodCommit.disabled = false;
-      foodCommit.textContent = '记上';
+      stockCommit.disabled = false;
+      stockCommit.textContent = '记上';
     });
   }
 
@@ -1845,16 +1973,23 @@ html, body {
       '<div class="wx-days">' + days + '</div>';
   }
 
+  // 看板请求的序号：后发的请求才算数。否则「记上之后强制刷新」会被前一个
+  // 定时刷新（拿的还是旧缓存）覆盖，看起来像没记上。
+  var boardSeq = 0;
+
   function loadBoard(force) {
+    var seq = ++boardSeq;
     return apiFetch('/api/board' + (force ? '?refresh=1' : '')).then(function(data) {
+      if (seq !== boardSeq) return;
       if (!data || !data.ok) return;
       boardData = data;
       renderToday(data);
       renderHome(data);
       renderRecent(data);
-      renderFood(data);
+      renderStock(data);
       renderWeather(data.weather);
     }).catch(function(err) {
+      if (seq !== boardSeq) return;
       if (!boardData) {
         todayList.innerHTML = '<div class="bempty">看板加载失败：' +
           esc(requestErrorText(err)) + '</div>';
@@ -3549,24 +3684,73 @@ html, body {
     });
   })();
 
-  // ---- 食材：传小票 / 预览勾选 / 记上 ----
-  foodUpload.addEventListener('click', function() {
-    if (!receiptBusy) foodFile.click();
+  // ---- 库存：传小票 / 改预览 / 记上 ----
+  stockUpload.addEventListener('click', function() {
+    if (!stockBusy) stockFile.click();
   });
-  foodFile.addEventListener('change', function() {
-    readReceipt(foodFile.files && foodFile.files[0]);
+  stockFile.addEventListener('change', function() {
+    readReceipt(stockFile.files && stockFile.files[0]);
   });
-  foodCancel.addEventListener('click', closeReceiptPreview);
-  foodCommit.addEventListener('click', commitReceipt);
-  foodModal.addEventListener('click', function(event) {
-    if (event.target === foodModal) closeReceiptPreview();
+  stockAddBtn.addEventListener('click', function() {
+    openStockPreview([], '加一条');
+    setTimeout(function() {
+      var first = stockPreview.querySelector('.pick-name');
+      if (first) first.focus();
+    }, 30);
   });
-  // 勾选状态记在 receiptPicks 里，提交时只带勾上的
-  foodPreview.addEventListener('change', function(event) {
+  stockAddRow.addEventListener('click', function() {
+    stockPicks.push(newPick());
+    renderStockPreview();
+    var names = stockPreview.querySelectorAll('.pick-name');
+    if (names.length) names[names.length - 1].focus();
+  });
+  stockCancel.addEventListener('click', closeStockPreview);
+  stockCommit.addEventListener('click', commitStock);
+  stockModal.addEventListener('click', function(event) {
+    if (event.target === stockModal) closeStockPreview();
+  });
+
+  // 预览里的编辑：改名字/规格 → 重新估；改日期 → 记成手动，估算不覆盖
+  stockPreview.addEventListener('change', function(event) {
     var input = event.target;
-    if (!input || input.type !== 'checkbox') return;
+    if (!input || !input.getAttribute) return;
     var index = parseInt(input.getAttribute('data-i'), 10);
-    if (receiptPicks[index]) receiptPicks[index].on = !!input.checked;
+    var pick = stockPicks[index];
+    if (!pick) return;
+    if (input.classList.contains('pick-name')) {
+      pick.name = input.value;
+      estimatePick(index);
+    } else if (input.classList.contains('pick-spec')) {
+      pick.spec = input.value;
+      estimatePick(index);
+    } else if (input.classList.contains('pick-date')) {
+      pick.expiry_date = String(input.value || '').slice(0, 10);
+      pick.keep_from = '';
+      pick.manual = !!pick.expiry_date;
+      renderStockPreview();
+    } else if (input.classList.contains('pick-tip')) {
+      pick.tip = input.value;
+      pick.tipEdited = true;   // 用户自己写过，估算别再盖掉
+    }
+  });
+
+  stockPreview.addEventListener('click', function(event) {
+    var button = event.target.closest ? event.target.closest('button') : null;
+    if (!button) return;
+    var index = parseInt(button.getAttribute('data-i'), 10);
+    if (button.classList.contains('pick-del')) {
+      stockPicks.splice(index, 1);
+      if (!stockPicks.length) stockPicks.push(newPick());
+      renderStockPreview();
+      return;
+    }
+    var days = button.getAttribute('data-days');
+    if (days !== null && stockPicks[index]) {
+      stockPicks[index].expiry_date = todayPlus(parseInt(days, 10));
+      stockPicks[index].keep_from = '';
+      stockPicks[index].manual = true;
+      renderStockPreview();
+    }
   });
 
   // ---- 看板启动 ----

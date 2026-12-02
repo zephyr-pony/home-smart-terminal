@@ -1,48 +1,48 @@
-"""小票 → 食材表：认东西归模型，算日期归 `agent/food.py`。
+"""小票 → 物品表：认东西归模型，算日期归 `agent/lifespan.py`。
 
 分工（2026-12-02）：
-- 模型只做两件它擅长的事：从票面认出「买的是什么、多少克」，以及给一句怎么吃；
-- 「可放到」由品类规则算，票面上真印着到期日才用票面的；
+- 模型只做两件它擅长的事：从票面认出「买的是什么、多少」，以及给一句怎么用；
+- 「期限」由品类/规格规则算，票面上真印着到期日才用票面的；
 - 写库仍走 `ProposalService`，这里是纯函数，不碰数据库。
 
-为什么要 Browser/JSON 这么较真：这个小票图是外面来的（拍照、截图），
-正文会被当成资料读，不能让它顺手决定「记什么进库」——所以解析结果只回给
-调用方预览，用户点了才落库。
+为什么对 JSON 这么较真：这张图是外面来的（拍照、截图），正文会被当成资料读，
+不能让它顺手决定「记什么进库」——所以解析结果只回给调用方预览，用户改完点了才落库。
 """
 
 import json
 import re
 
-from agent import food
+from agent import lifespan
 
 # 一张小票能认出的上限：超市小票动辄二三十行，再多就不是「看一眼票」了
 MAX_ITEMS = 40
 MAX_NAME_CHARS = 30
 
-# 票面上常见但不是吃的东西：模型偶尔还是会列上来，这里兜一道
-_NON_FOOD = (
-    "塑料袋", "垃圾袋", "购物袋", "保鲜膜", "保鲜袋", "纸巾", "湿巾",
-    "洗洁精", "洗衣液", "牙膏", "电池", "配送费", "运费", "优惠", "积分",
-    "抵扣", "餐盒费", "打包费",
+# 票面上常见但不是「家里的东西」的行：配送费、优惠这类噪声
+_NOISE = (
+    "塑料袋", "购物袋", "配送费", "运费", "优惠", "折扣", "积分", "抵扣",
+    "餐盒费", "打包费", "小计", "合计", "找零", "应付", "实付", "会员",
 )
 
-SYSTEM_PROMPT = """你在看一张购物小票或生鲜订单的照片，要把里面的食品整理成一张表。
+SYSTEM_PROMPT = """你在看一张购物小票或订单的照片，要把里面的**东西**整理成一张表。
 
 只输出 JSON，不要解释、不要 Markdown 代码块。格式：
 {"items": [{"name": "生菜", "spec": "450g", "category": "叶菜", "tip": "包五花肉或切丝炒饭"}]}
 
 规则：
-- 只列食品和饮料。塑料袋、配送费、优惠、积分、日用品都不要。
-- name 只写能吃的东西本身，去掉促销字样和条码；同一件东西出现两次就合成一条。
-- spec 是规格/重量，原样抄（450g、1kg、2 盒）；看不出来就留空。
+- 食品和日用品都要列。日用品包括牙膏、牙刷、毛巾、洗发水、洗衣液、洗洁精、
+  抽纸、垃圾袋、电池这类会用完、会换的东西。
+- 塑料袋、配送费、优惠、积分、日用品以外的杂货不要列。
+- name 只写东西本身，去掉促销字样和条码；同一件东西出现两次就合成一条。
+- spec 是规格/重量/数量，原样抄（450g、1kg、2 盒、100 只）；看不出来就留空。
 - category 只能从这些里选：%s。拿不准就留空。
-- tip 是一句话：怎么吃、怎么存能别放坏。**不要写日期**，日期由系统算。
+- tip 是一句话：怎么吃、怎么用、怎么存能别放坏/别用坏。**不要写日期**，日期由系统算。
 - 票面上**明确印着**到期日才填 "expiry_date": "YYYY-MM-DD"；没有就一个字都不要写，
   绝对不要自己推算。
 - 看不清、认不出的行直接不要，不要凑数。
-""" % food.categories_text()
+""" % lifespan.categories_text()
 
-USER_PROMPT = "把小票里的食品整理成表。"
+USER_PROMPT = "把小票里的东西整理成表。"
 
 
 class ReceiptError(Exception):
@@ -74,10 +74,10 @@ def extract(text):
     for item in items:
         if not isinstance(item, dict):
             continue
-        name = food.clean_name(item.get("name"))
+        name = lifespan.clean_name(item.get("name"))
         if not name or len(name) > MAX_NAME_CHARS:
             continue
-        if any(word in name for word in _NON_FOOD):
+        if any(word in name for word in _NOISE):
             continue
         rows.append({
             "name": name,
@@ -90,15 +90,15 @@ def extract(text):
 
 
 def build_rows(items, today=None):
-    """解析结果 → 带日期的行；同名合并，认不出的品类留空（显示「未估」）。"""
+    """解析结果 → 带期限的行；同名合并，认不出的品类留空（显示「未估」）。"""
     rows = []
     seen = set()
     for item in items or []:
-        name = food.clean_name(item.get("name"))
+        name = lifespan.clean_name(item.get("name"))
         if not name or name in seen:
             continue
         seen.add(name)
-        row = food.plan(
+        row = lifespan.plan(
             name,
             spec=item.get("spec"),
             category=item.get("category"),

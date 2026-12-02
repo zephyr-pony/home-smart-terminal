@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from agent import thinking, usage as usage_log
-from agent import food as food_mod
+from agent import lifespan as life
 from domain.space import list_spaces
 
 
@@ -517,15 +517,17 @@ def home_snapshot(assistant_obj):
 
 
 def board_sync(srv, space, force=False):
-    """看板数据：今天要办的 + 家里 + 最近 + 天气。"""
+    """看板数据：今天要办的 + 家里 + 最近 + 物品 + 天气。"""
     now = datetime.now()
+    assistant_obj = space.assistant
+    # 写库之后旧快照不能再算「新数据」：`_invalidate_hot_contexts` 每写一次就加一
+    rev = getattr(assistant_obj, "data_rev", 0)
     if not force:
         with _board_lock:
             cached = _board_cache.get(space.id)
-        if cached and (time.time() - cached["at"]) < BOARD_CACHE_SECONDS:
+        if cached and cached.get("rev") == rev \
+                and (time.time() - cached["at"]) < BOARD_CACHE_SECONDS:
             return cached["data"]
-
-    assistant_obj = space.assistant
     due_tasks = assistant_obj.tasks.get_due(days=0)
     due_items = assistant_obj.items.get_due(days=0)
 
@@ -548,28 +550,29 @@ def board_sync(srv, space, force=False):
     except Exception as exc:
         print("⚠️ 最近事件读取失败：%s" % exc)
 
-    # 食材（D103）：一次采购变成一张有期限的表，按「可放到」从近到远。
-    # 剩余天数在这里算，前端只管显示——日期口径只有 `agent/food.py` 一处。
-    food_rows = []
-    list_food = getattr(assistant_obj.items, "list_food", None)
-    if callable(list_food):
+    # 库存（D103）：食材 + 日用品，一次采购/一次补货变成一张有期限的表，
+    # 按「该处理的日子」从近到远。剩余天数在这里算，前端只管显示。
+    stock_rows = []
+    list_stock = getattr(assistant_obj.items, "list_stock", None)
+    if callable(list_stock):
         try:
-            for row in list_food(60):
-                food_rows.append({
+            for row in list_stock(60):
+                stock_rows.append({
                     "id": row.get("id"),
                     "name": row.get("name") or "",
                     "spec": row.get("spec") or "",
+                    "kind": row.get("kind") or "food",
                     "category": row.get("category") or "",
                     "storage": row.get("storage") or "",
-                    "keep_text": food_mod.display_range(
+                    "keep_text": life.display_range(
                         row.get("keep_from"), row.get("expiry_date"),
                     ),
                     "expiry_date": row.get("expiry_date") or "",
-                    "days_left": food_mod.days_left(row.get("expiry_date")),
+                    "days_left": life.days_left(row.get("expiry_date")),
                     "action": row.get("action") or "",
                 })
         except Exception as exc:
-            print("⚠️ 食材表读取失败：%s" % exc)
+            print("⚠️ 库存读取失败：%s" % exc)
 
     data = {
         "ok": True,
@@ -602,11 +605,11 @@ def board_sync(srv, space, force=False):
         "home": home_snapshot(assistant_obj),
         "printer": assistant_obj.printer_status() if hasattr(assistant_obj, "printer_status") else {},
         "recent": {"events": recent_events},
-        "food": food_rows,
+        "stock": stock_rows,
         "weather": weather_snapshot(srv),
     }
     with _board_lock:
-        _board_cache[space.id] = {"at": time.time(), "data": data}
+        _board_cache[space.id] = {"at": time.time(), "rev": rev, "data": data}
     return data
 
 
@@ -716,6 +719,8 @@ def display_sync(srv, space):
         for item in assistant_obj.items.get_due(days=0):
             entries.append({
                 "kind": "item",
+                # 待机屏也分食材/日用品：牙刷不该写「到期」
+                "item_kind": item.get("kind") or "",
                 "title": item.get("name") or "物品",
                 "days_left": item.get("days_left"),
                 "due_at": item.get("expiry_date") or "",
@@ -728,12 +733,13 @@ def display_sync(srv, space):
         if left is None:
             return ""
         if left < 0:
-            return "逾期 %d 天" % -left
+            return ("超了 %d 天" % -left) if entry.get("item_kind") == "supply" \
+                else ("逾期 %d 天" % -left)
         if left == 0:
             due = str(entry.get("due_at") or "")
             if entry.get("kind") == "task" and "T" in due:
                 return "今天 %s" % due.split("T", 1)[1][:5]
-            return "今天到期"
+            return "今天该换" if entry.get("item_kind") == "supply" else "今天到期"
         return "%d 天后" % left
 
     def has_time(entry):

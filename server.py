@@ -493,9 +493,18 @@ def _audio_duration(path, ext):
 
 
 def _reminder_text(item):
-    """把到期物品转成一句口语化提醒。"""
+    """把到期物品转成一句口语化提醒。日用品说的是「该换了」，不是「过期」。"""
     name = item.get("name", "物品")
     left = item.get("days_left")
+    supply = item.get("kind") == "supply"
+    if supply:
+        if left is None:
+            return f"提醒：{name} 用完了，该换新的了"
+        if left < 0:
+            return f"提醒：{name} 已经超了 {-left} 天，该换了"
+        if left == 0:
+            return f"提醒：{name} 今天该换了"
+        return f"提醒：{name} 还有 {left} 天该换了"
     if left is None:
         return f"提醒：{name} 快到保质期了"
     if left < 0:
@@ -524,20 +533,26 @@ def _task_reminder_text(task):
 
 
 def _item_reminder_facts(item, soft=False):
-    """给模型的提醒事实（只给事实，话由它组织）：物品名、到期日、还剩几天、现在几点。"""
-    lines = ["这是物品快到期提醒。", "物品：%s" % (item.get("name") or "物品")]
+    """给模型的提醒事实（只给事实，话由它组织）：东西名、期限、还剩几天、现在几点。
+
+    日用品（kind=supply）说的是「该换了/该补货」，不是「过期」——牙刷没有保质期。
+    """
+    supply = item.get("kind") == "supply"
+    lines = ["这是日用品该换了的提醒。" if supply else "这是物品快到期提醒。",
+             "物品：%s" % (item.get("name") or "物品")]
     expiry = str(item.get("expiry_date") or "")
     if expiry:
-        lines.append("到期日：%s" % expiry)
+        lines.append(("%s：%s" % ("该换的日子" if supply else "到期日", expiry)))
     left = item.get("days_left")
     if left is None:
         pass
     elif left < 0:
-        lines.append("已经过期 %d 天" % -left)
+        lines.append(("已经超了 %d 天" % -left) if supply
+                     else ("已经过期 %d 天" % -left))
     elif left == 0:
-        lines.append("今天就到期")
+        lines.append("今天就该换" if supply else "今天就到期")
     else:
-        lines.append("还有 %d 天到期" % left)
+        lines.append(("%d 天后该换" % left) if supply else ("还有 %d 天到期" % left))
     if soft:
         lines.append("这是白天没机会说的软提醒，现在补一句。")
     lines.append("现在：%s" % datetime.now().strftime("%Y年%m月%d日 %H:%M"))

@@ -141,8 +141,8 @@ class ProposalService:
         )
         return message
 
-    def add_food_batch(self, rows, source="receipt"):
-        """小票解析出来的一批食材（D103）：用户在网页上点过「记上」才走到这里。
+    def add_item_batch(self, rows, source="receipt"):
+        """小票解析出来的一批东西（D103）：用户在网页上改完、点过「记上」才走到这里。
 
         - 清单里还有同名的（买了新的一批）→ 更新日期和那几列，不留两行；
         - 没有就新增；
@@ -155,7 +155,7 @@ class ProposalService:
         if not rows:
             return {"added": [], "updated": [], "failed": [],
                     "message": "没有要记的东西"}
-        supports_food = hasattr(self.items, "update_food")
+        supports_info = hasattr(self.items, "update_item")
         added, updated, failed = [], [], []
         for row in rows:
             name = str(row.get("name") or "").strip()
@@ -166,18 +166,19 @@ class ProposalService:
                 "spec": row.get("spec"), "category": row.get("category"),
                 "storage": row.get("storage"), "keep_from": row.get("keep_from"),
                 "action": row.get("action"), "source": row.get("source") or source,
+                "kind": row.get("kind"),
             }
             try:
                 existing = None
-                if supports_food:
+                if supports_info:
                     existing = self.items.find_active_by_name(name)
                 if existing is not None:
-                    item = self.items.update_food(existing["id"], expiry_date, **extra)
+                    item = self.items.update_item(existing["id"], expiry_date, **extra)
                     if item is not None:
                         updated.append(item)
                     else:
                         failed.append(name)
-                elif supports_food:
+                elif supports_info:
                     added.append(self.items.add(name, expiry_date, **extra))
                 else:
                     added.append(self.items.add(name, expiry_date))
@@ -186,7 +187,7 @@ class ProposalService:
 
         count = len(added) + len(updated)
         if count:
-            message = "记了 %d 项食材" % count
+            message = "记了 %d 项物品" % count
             if updated:
                 message += "（其中 %d 项是更新原来的）" % len(updated)
         else:
