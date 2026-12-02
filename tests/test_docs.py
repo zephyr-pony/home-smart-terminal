@@ -95,6 +95,7 @@ def test_service_accepts_matching_model_and_dedupes(tmp_path):
                          model="MFB05C1")
     assert result["status"] == "added"
     assert result["model_page"] == 1
+    assert result["doc"]["title"] == "米家电饭煲 C1 说明书"   # 没标题就用正文第一行
     assert store.count() == 1
 
     again = service.add("", data=TEXT_DOC.encode("utf-8"), name="c1.txt",

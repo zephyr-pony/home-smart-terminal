@@ -42,12 +42,9 @@ RUN if [ "$APT_MIRROR" != "deb.debian.org" ]; then \
        fi \
     && rm -rf /var/lib/apt/lists/*
 
-# 读 PDF 正文（file_read）：单独一层，改了不影响上面那层的大缓存。
-# tesseract 是文档知识库（D105）的兜底 OCR：扫描件/整页图手册才用，
-# 有文字层的 PDF 仍然走 pdftotext，不启动 OCR。
+# 读 PDF 正文（file_read）：单独一层，改了不影响上面那层的大缓存
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        poppler-utils tesseract-ocr tesseract-ocr-chi-sim \
+    && apt-get install -y --no-install-recommends poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # 给模型装环境用（D62）：git 拉仓库、curl 下载、node/npm 跑现成的 MCP 工具
@@ -65,6 +62,16 @@ RUN pip install --no-cache-dir ${PIP_INDEX_URL:+--index-url "$PIP_INDEX_URL"} \
          && pip install --no-cache-dir ${PIP_INDEX_URL:+--index-url "$PIP_INDEX_URL"} \
              -r requirements-stt.txt; \
        fi
+
+# 文档知识库（D105）的 OCR：单独一层，前面 apt/pip 的大缓存不会被它连累。
+# 只有扫描件/整页图手册才用；有文字层的 PDF 仍然走 pdftotext。
+# ForceIPv4 是 2026-12-02 的教训：构建容器里 apt 先试 IPv6，网络不通时能卡十几分钟。
+RUN apt-get -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=30 \
+        -o Acquire::Retries=2 update \
+    && apt-get -o Acquire::ForceIPv4=true -o Acquire::http::Timeout=30 \
+        -o Acquire::Retries=2 install -y --no-install-recommends \
+        tesseract-ocr tesseract-ocr-chi-sim \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY . .
 

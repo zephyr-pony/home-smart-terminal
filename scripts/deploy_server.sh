@@ -249,7 +249,13 @@ print('%d/%d' % (s['passed'], s['scored']))
 
 if [ "$needs_build" = "1" ]; then
     log "=== 重建镜像 ==="
-    if ! docker compose build "$SERVICE" 2>&1 | tail -5 | sed 's/^/    /'; then
+    # 构建输出同时写日志：apt/pip 卡住时至少要能看见卡在哪一层，
+    # 而不是「25 分钟没有任何输出」（2026-12-02 踩到）
+    BUILD_LOG="${LOG}.build"
+    if ! docker compose build "$SERVICE" --progress=plain 2>&1 \
+            | tee "$BUILD_LOG" | tail -5 | sed 's/^/    /'; then
+        log "构建输出：$BUILD_LOG（最后几行）"
+        tail -20 "$BUILD_LOG" | sed 's/^/    /' >> "$LOG"
         rollback "镜像构建失败"
     fi
 fi

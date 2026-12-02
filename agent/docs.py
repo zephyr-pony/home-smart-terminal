@@ -104,7 +104,8 @@ class DocService:
             with open(stored, "wb") as fh:
                 fh.write(data)
 
-        doc_title = (parsed["title"] or "").strip() or os.path.splitext(name)[0]
+        doc_title = (parsed["title"] or "").strip() or _first_line(parsed["pages"]) \
+            or os.path.splitext(name)[0]
         result = self.store.add(
             doc_title, parsed["pages"], sha256,
             kind=parsed["kind"], source=origin, path=stored, model=model,
@@ -135,6 +136,16 @@ class DocService:
 def _norm(text):
     """型号比对用的归一：去掉空格、连字符、下划线，统一大写。"""
     return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", str(text or "")).upper()
+
+
+def _first_line(pages):
+    """标题兜底：正文第一行（手册第一行通常就是产品名 + 说明书）。"""
+    for page in pages or []:
+        for line in str(page.get("text") or "").splitlines():
+            line = line.strip()
+            if line:
+                return line[:40]
+    return ""
 
 
 def _model_page(pages, model):
