@@ -3223,3 +3223,20 @@ untime_sync / display_sync 和它们的三个常量、两个缓存，签名第�
 
 结论：TTS 值得但暂时不花这笔钱，ASR 不换；真要接就做 `TTS_PROVIDER=dashscope` 可选供应商，
 设备链路不用动（24k PCM → 现有 ffmpeg → Opus）。用户另外交代：**这个 API 不再用了**。
+
+### 自部署 CosyVoice2 实测：CPU 上根本跑不动（2026-12-02）
+
+用户问「能不能自己部署 qwen3-tts-flash-realtime」。先分清：那个是百炼托管的闭源模型，
+没有权重；开源同门是 **CosyVoice2-0.5B**（Apache 2.0）。于是在家庭服务器上真跑了一遍：
+
+- 环境：临时容器 `python:3.10-slim` + CPU 版 torch 2.3.1，CosyVoice 仓库 + 模型
+  （`iic/CosyVoice2-0.5B`，5.3GB）从 ModelScope 拉，跑 zero-shot 流式（fp32、无 TensorRT、
+  4 核 Xeon E-2224、无 GPU）。踩过的坑记一下：requirements 里的 `conformer` / `lightning` /
+  `gdown` / `wget` / `pyworld` 少一个就起不来（都是 hyperpyyaml 加载配置时 import 的），
+  `spk2info.pt` 不在 ModelScope 包里，内置音色用不了，得走 zero-shot。
+- **结果：加载 6s；预热 1 句后，首包 17.6s、整句 59s 才合成 7.9s 音频（RTF 7.5）**。
+  对比：edge-tts 首包 1.0s、百炼 0.22s。慢 17 倍 / 80 倍。
+- 结论：CPU 自部署彻底否掉；要自部署必须上 GPU（3070 量级首包预计 0.5–1s）。
+  测试容器、模型、镜像全部删掉，磁盘回到 845G。
+
+这条路的价值只剩「文字不出门」，而且得等有显卡再说。
