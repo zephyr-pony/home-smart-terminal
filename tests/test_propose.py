@@ -145,13 +145,13 @@ def test_item_add_after_expired_creates_new_row():
     """已经过期的旧记录不该被新买的同名物品改掉，保留历史。"""
     service, _ = make_service()
     service.items.add("牛奶", "2026-01-01")   # 早已过期
-    service.add_item("牛奶", "2026-12-01")
+    service.add_item("牛奶", SOON)
 
     rows = service.items.list_all()
     assert len(rows) == 2
     active = [r for r in rows if r["status"] != "expired"]
     assert len(active) == 1
-    assert active[0]["expiry_date"] == "2026-12-01"
+    assert active[0]["expiry_date"] == SOON
 
 
 def test_item_merge_records_audit_status():
