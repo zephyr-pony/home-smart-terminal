@@ -538,32 +538,14 @@ def board_sync(srv, space, force=False):
     except Exception as exc:
         print("⚠️ 今天已办任务读取失败：%s" % exc)
 
-    recent_memories = []
+    # 「最近」= 这个家刚才发生了什么（D101）：门锁/灯这类设备事件 + 提醒念过的几句。
+    # 以前这里是「最近的记忆 + 最近的打印」，那更像「我的资料」，不是「家里的事」。
+    recent_events = []
     try:
-        for row in assistant_obj.memory.list_all(4):
-            recent_memories.append({
-                "id": row.get("id"),
-                "text": row.get("summary") or row.get("text") or "",
-                "time": row.get("time") or "",
-            })
+        store = assistant_obj.clarifier.store
+        recent_events = store.recent_events(6)
     except Exception as exc:
-        print("⚠️ 最近记忆读取失败：%s" % exc)
-
-    recent_prints = []
-    store = space.print_store
-    if store is not None:
-        try:
-            rows, _total = store.list("", "", 3, 0)
-            for row in rows:
-                recent_prints.append({
-                    "id": row.get("id"),
-                    "name": row.get("name") or "文件",
-                    "status": row.get("status") or "",
-                    "copies": row.get("copies") or 1,
-                    "created_at": row.get("created_at"),
-                })
-        except Exception as exc:
-            print("⚠️ 最近打印读取失败：%s" % exc)
+        print("⚠️ 最近事件读取失败：%s" % exc)
 
     data = {
         "ok": True,
@@ -595,7 +577,7 @@ def board_sync(srv, space, force=False):
         },
         "home": home_snapshot(assistant_obj),
         "printer": assistant_obj.printer_status() if hasattr(assistant_obj, "printer_status") else {},
-        "recent": {"memories": recent_memories, "prints": recent_prints},
+        "recent": {"events": recent_events},
         "weather": weather_snapshot(srv),
     }
     with _board_lock:

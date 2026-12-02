@@ -453,6 +453,7 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `DIALOGUE_KEEP_DAYS` | `7` | 对话原文保留几天，过期自动删；`0` 表示不留 |
 | `DIALOGUE_DB_PATH` | `<DATA_DIR>/dialogue.db` | 对话记录库位置 |
 | `PROFILE_MINING_ENABLED` | `1` | 夜里从昨天的对话提炼「习惯候选」，只写待确认、等用户在网页点头 |
+| `EVENT_KEEP_DAYS` | `7` | 事件流水（看板「最近」：设备事件 + 提醒念过的几句）保留几天，夜里清；`0` 表示不留 |
 | `REMINDER_DAYS` | `3` | 未来几天内算"即将到期" |
 | `REMINDER_INTERVAL_SECONDS` | `60` | 后台到期扫描间隔（秒） |
 | `REMINDER_COOLDOWN_HOURS` | `24` | 同一物品再次提醒的冷却（小时，0 = 只提醒一次） |

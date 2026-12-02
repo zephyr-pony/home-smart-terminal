@@ -14,7 +14,7 @@
 |---|---|
 | `main.py` | CLI 入口：录音 → STT → `Assistant` → 打印 + TTS 播报；含唤醒词常驻模式 |
 | `wake_word.py` | 唤醒词解析：从 STT 文本提取「小马」后的指令 |
-| `domain/store.py` | 实体 + 待澄清动作 + 提案（SQLite，`data/agent.db`） |
+| `domain/store.py` | 实体 + 待澄清动作 + 提案 + 事件流水（SQLite，`data/agent.db`） |
 | `domain/tasks.py` | 通用任务/提醒：账单、日程、自定义（SQLite，`data/tasks.db`） |
 | `domain/facts.py` | 结构化事实：户号、地址、品牌、型号（SQLite，`data/facts.db`） |
 | `domain/push.py` | Web Push 订阅：endpoint、密钥、失败计数（SQLite，`data/push.db`） |
@@ -804,6 +804,13 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
   主题与背景只存本机 `localStorage`（`hx_theme` / `hx_bg` / `hx_auto_night`），不上服务端、不进备份。
 - 看板数据走 `GET /api/board`（30 秒缓存）；**动作之后必须带 `refresh=1` 重取**，
   否则会看到操作前的旧数据。天气失败时整块隐藏，不显示 `--°`、不编温度。
+- **「最近」卡放的是事件流水**（D101，2026-12-02 定）：这个家刚才发生了什么——
+  门锁/灯这类设备事件 + 提醒念过的几句，一条按时间倒序的时间线（手机上 4 条、桌面 6 条）。
+  不是「最近的记忆 + 打印」：那是「我的资料」，不是「家里的事」。
+  数据来自 `agent.db` 的 `events` 表，**唯一写入口是 `server._notify`**（设备事件 `device`、
+  其余 `reminder`，写失败只打一行日志、不影响投递），`EVENT_KEEP_DAYS`（默认 7 天）夜里清。
+  `EVENT_KEEP_DAYS=0` 表示连写都不写。**没人收（无在线页面、无 push 订阅）时事件不记**——
+  这条沿用了「不消耗去重额度」的规矩，代价是回家看不到「白天谁来过」。
 - **「家里」卡行数封顶**：门锁、室内、打印机，新设备类别并进已有行，不新开行。
   门锁那行末尾按需补两句：灯全关/全离线时室内行补「灯全关着」；猫眼电量
   （别名固定 `猫眼电量`）**低于 20%** 时在门锁行补「猫眼 11%」——它是另一块电池，

@@ -1560,35 +1560,19 @@ html, body {
     });
   }
 
-  // ---- 最近：最近的记忆 + 最近打印 ----
-  function shortWhen(text) {
-    var raw = String(text || '');
-    var match = /^(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})?/.exec(raw);
-    if (!match) return raw;
-    var now = new Date();
-    var today = Number(match[1]) === now.getFullYear() &&
-      Number(match[2]) === now.getMonth() + 1 && Number(match[3]) === now.getDate();
-    var clock = match[4] || '';
-    if (today) return clock ? '今天 ' + clock : '今天';
-    return match[2] + '月' + match[3] + '日' + (clock ? ' ' + clock : '');
-  }
-
+  // ---- 最近：这个家刚才发生了什么（D101）----
+  // 设备事件（门锁、灯）和提醒念过的几句共用一条时间线，新的在上。
   function renderRecent(board) {
     var recent = board.recent || {};
     var rows = [];
-    (recent.memories || []).slice(0, 3).forEach(function(item) {
-      var text = item.text || '';
-      if (text.length > 26) text = text.slice(0, 26) + '…';
-      rows.push('<div class="kvline"><span class="k" style="flex:1;overflow-wrap:anywhere">' +
-        esc(text) + '</span><span class="v" style="flex:none">' + esc(shortWhen(item.time)) + '</span></div>');
-    });
-    // 打印记录在手机上只放一条：两条会把整页顶出 iPhone 12 的一屏
+    // 手机上放 4 条就够，多了把整页顶出 iPhone 一屏
     var compact = window.matchMedia('(max-width: 899px)').matches;
-    (recent.prints || []).slice(0, compact ? 1 : 2).forEach(function(job) {
-      var status = PRINT_STATUS_TEXT[job.status] || '';
+    (recent.events || []).slice(0, compact ? 4 : 6).forEach(function(evt) {
+      var kind = evt.kind === 'device' ? '家里' : '提醒';
       rows.push('<div class="kvline"><span class="k" style="flex:1;overflow-wrap:anywhere">' +
-        esc(job.name) + ' · ' + esc(status) + '</span>' +
-        '<span class="v" style="flex:none">' + esc(fmtTime(job.created_at)) + '</span></div>');
+        '<span class="muted">' + esc(kind) + '</span> ' + esc(evt.text || '') +
+        '</span><span class="v" style="flex:none">' +
+        esc(fmtTime(evt.at ? Date.parse(evt.at) / 1000 : 0)) + '</span></div>');
     });
     if (!rows.length) rows.push('<div class="bempty">还没有记录。</div>');
     recentList.innerHTML = rows.join('');
@@ -2389,6 +2373,7 @@ html, body {
     ['PENDING_ACTION_TTL_SECONDS', '待澄清过期（秒）', 'number'],
     ['DIALOGUE_ENABLED', '保存对话（1 开 / 0 关）', 'number'],
     ['DIALOGUE_KEEP_DAYS', '对话保留天数', 'number'],
+    ['EVENT_KEEP_DAYS', '事件流水保留天数（0=不留）', 'number'],
     ['PROFILE_MINING_ENABLED', '夜间提炼习惯（1 开 / 0 关）', 'number'],
     ['WAKE_WORD', '唤醒词', 'text'],
     ['WAKE_ACK_TEXT', '唤醒应答', 'text'],

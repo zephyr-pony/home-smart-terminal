@@ -24,7 +24,7 @@ import time
 import traceback
 import uuid
 import wave
-from datetime import datetime
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -54,6 +54,7 @@ from config import (
     DEVICE_WS_URL,
     DIALOGUE_ENABLED,
     DIALOGUE_KEEP_DAYS,
+    EVENT_KEEP_DAYS,
     DISPLAY_TOKEN,
     HOME_SCAN_SECONDS,
     MAX_AUDIO_SECONDS,
@@ -357,6 +358,7 @@ CONFIG_FIELDS = {
     "PENDING_ACTION_TTL_SECONDS": ("int", 60, 86400),
     "DIALOGUE_ENABLED": ("int", 0, 1),
     "DIALOGUE_KEEP_DAYS": ("int", 0, 365),
+    "EVENT_KEEP_DAYS": ("int", 0, 365),
     "PROFILE_MINING_ENABLED": ("int", 0, 1),
     "WAKE_WORD": ("str", 1, 20),
     "WAKE_ACK_TEXT": ("str", 0, 50),
@@ -659,6 +661,26 @@ async def _send_push(text, event, title=None):
     return sent, removed, failed
 
 
+def _record_event(kind, text, space=None):
+    """记一条事件流水（D101）。写失败只打一行日志——记不下来也不能把提醒吞了。
+
+    默认落到当前空间的 `agent.db`（`assistant.clarifier.store`）；提醒循环只跑
+    默认空间，所以调用方基本不用传。
+    """
+    try:
+        assistant_obj = space.assistant if space is not None else assistant
+        clarifier = getattr(assistant_obj, "clarifier", None)
+        store = getattr(clarifier, "store", None)
+        if store is None:
+            return None
+        if EVENT_KEEP_DAYS <= 0:
+            return None          # 用户不想留：连写都不写
+        return store.record_event(kind, text)
+    except Exception as exc:
+        print("⚠️ 事件没记上：%s" % exc, flush=True)
+        return None
+
+
 async def _notify(text, event, rooms=None):
     """多端投递：设备、网页、Web Push 各发一条（D91）。
 
@@ -679,6 +701,9 @@ async def _notify(text, event, rooms=None):
     多端只改变「发给几个出口」，不会变成每轮都弹。
     """
     print("🔔 提醒：%s" % text, flush=True)
+    # 事件流水（D101）：看板「最近」要的是「这个家刚才发生了什么」。
+    # 设备事件（门锁/灯）和提醒念过的几句都从这一个出口记，失败不影响投递。
+    _record_event("device" if (event or {}).get("device") else "reminder", text)
     # 自建设备语音（D96）：设备连着我们的 WS 就直接念，不用再绕小智桥。
     # 任务/物品提醒顺手把 id 交给会话：下一轮「完成了 / 扔了」才落对地方。
     task = event.get("task") or {}
@@ -981,6 +1006,17 @@ async def _nightly_maintenance(now=None):
         purged = await asyncio.to_thread(assistant.dialogue.purge)
         if purged:
             print("🧹 对话记录清理：%d 条超过保留期" % purged, flush=True)
+    except Exception:
+        traceback.print_exc()
+    # 事件流水（D101）：只留 EVENT_KEEP_DAYS 天，回看够用就行
+    try:
+        cutoff = (now - timedelta(days=max(0, EVENT_KEEP_DAYS))).isoformat(
+            timespec="seconds")
+        removed = await asyncio.to_thread(
+            assistant.clarifier.store.purge_events, cutoff
+        )
+        if removed:
+            print("🧹 事件流水清理：%d 条超过保留期" % removed, flush=True)
     except Exception:
         traceback.print_exc()
     if profile_miner is None:

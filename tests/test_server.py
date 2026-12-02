@@ -2065,6 +2065,8 @@ class _BoardAssistant:
         self.tasks = Tasks(":memory:")
         self.items = Items(":memory:")
         self.memory = Memory(":memory:")
+        # 「最近」读的是事件流水（D101），挂在 clarifier.store 上
+        self.clarifier = SimpleNamespace(store=AgentStore(":memory:"))
         self.home = _FakeHome([
             {"entity_id": "sensor.door_state", "name": "门锁状态",
              "state": "已上锁", "unit": "", "domain": "sensor"},
@@ -2088,6 +2090,7 @@ def test_board_collects_today_only(monkeypatch):
     assistant_obj.tasks.add("下周体检", due_at=(today + timedelta(days=7)).isoformat())
     assistant_obj.items.add("牛奶", expiry_date=(today - timedelta(days=1)).strftime("%Y-%m-%d"))
     assistant_obj.memory.store("酸奶 8月5号过期")
+    assistant_obj.clarifier.store.record_event("device", "门从里面打开了")
 
     board = api_views.board_sync(server, _board_space(assistant_obj))
 
@@ -2099,7 +2102,8 @@ def test_board_collects_today_only(monkeypatch):
     assert board["today"]["items"][0]["name"] == "牛奶"
     assert board["home"]["devices"][0]["name"] == "门锁状态"
     assert board["printer"]["state"] == "idle"
-    assert board["recent"]["memories"][0]["text"]
+    assert board["recent"]["events"][0]["text"] == "门从里面打开了"
+    assert board["recent"]["events"][0]["kind"] == "device"
 
 
 def test_board_cache_can_be_bypassed_after_an_action(monkeypatch):

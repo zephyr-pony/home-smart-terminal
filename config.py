@@ -127,6 +127,9 @@ FACTS_DB_PATH = _db_path("facts.db", "FACTS_DB_PATH")
 DIALOGUE_DB_PATH = _db_path("dialogue.db", "DIALOGUE_DB_PATH")
 DIALOGUE_ENABLED = _get_int("DIALOGUE_ENABLED", 1)
 DIALOGUE_KEEP_DAYS = _get_int("DIALOGUE_KEEP_DAYS", 7)
+# 事件流水（D101）：看板「最近」那条时间线（门锁/灯 + 提醒念过的几句）。
+# 只记结论，保留期短一点：一周够回看「这几天家里发生过什么」。
+EVENT_KEEP_DAYS = _get_int("EVENT_KEEP_DAYS", 7)
 # 夜间从昨天的对话里找稳定偏好，只写「候选」等用户点头（D59 的确认制不变）
 PROFILE_MINING_ENABLED = _get_int("PROFILE_MINING_ENABLED", 1)
 

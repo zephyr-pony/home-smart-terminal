@@ -17,7 +17,8 @@ _JUNK_RE = re.compile(r"[\s，。！？、,.!?~～…]+")
 
 # 库结构版本（见 domain/migrate.py）。1 = 实体/待澄清/提案/设备事件；
 # 2 = 待澄清动作的 action_type（两阶段提交的载荷类型）；3 = payload；
-# 4 = 终端位置表（device_id → 房间）：多终端时提醒要知道「哪间屋」「哪台在卧室」。
+# 4 = 终端位置表（device_id → 房间）：多终端时提醒要知道「哪间屋」「哪台在卧室」；
+# 5 = 事件流水（看板「最近」用的那条时间线，D101）。
 AGENT_MIGRATIONS = [
     [
         """
@@ -79,6 +80,17 @@ AGENT_MIGRATIONS = [
             last_seen TEXT
         )
         """,
+    ],
+    [
+        """
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            text TEXT NOT NULL,
+            at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_events_at ON events(at)",
     ],
 ]
 
@@ -506,6 +518,51 @@ class AgentStore:
             "updated_at": row[3],
             "last_seen": row[4],
         }
+
+    # ---------- 事件流水（D101）----------
+    #
+    # 看板「最近」显示的是「这个家最近发生了什么」：门锁/灯这类设备事件、提醒念过的
+    # 那几句。只记结论（谁在什么时候干了什么），不存原始属性——那是设备状态的备份，
+    # 不是这里要的东西。保留期见 EVENT_KEEP_DAYS（默认 7 天，夜里清）。
+
+    def record_event(self, kind, text, at=None):
+        """记一条事件；空文本直接忽略（宁可少一条，也不要有空行）。"""
+        text = str(text or "").strip()
+        if not text:
+            return None
+        stamp = (at or datetime.now()).isoformat(timespec="seconds")
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO events (kind, text, at) VALUES (?, ?, ?)",
+                (str(kind or "event"), text, stamp),
+            )
+            self.conn.commit()
+        return cur.lastrowid
+
+    def recent_events(self, limit=6):
+        """最近几条事件，新的在前。"""
+        limit = max(1, min(int(limit or 6), 50))
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, kind, text, at FROM events ORDER BY at DESC, id DESC "
+                "LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {"id": row[0], "kind": row[1], "text": row[2], "at": row[3]}
+            for row in rows
+        ]
+
+    def purge_events(self, before_iso):
+        """清掉早于这个时刻的事件，返回清掉的条数。"""
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM events WHERE at < ?", (before_iso,))
+            self.conn.commit()
+        return cur.rowcount or 0
+
+    def count_events(self):
+        with self._lock:
+            return self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
 
     def close(self):
         with self._lock:
