@@ -3,8 +3,6 @@
 每个工具是 `{"schema": OpenAI JSON Schema, "execute": 可调用函数}`。
 """
 
-from datetime import datetime, timedelta
-
 
 def _clamp_int(value, default, low, high):
     """把 LLM 传来的数值参数限制在安全范围内（缺省/非法值回退）。"""
