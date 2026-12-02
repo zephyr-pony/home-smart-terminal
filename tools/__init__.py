@@ -10,6 +10,7 @@ from memory import Memory
 
 from .channels import (get_agent_tool, get_capability_tools, get_file_tools,
                        get_skill_tools, get_thinking_tool)
+from .docs import get_doc_tools
 from .facts import get_entity_tools, get_fact_tools, get_profile_tools
 from .home import (get_camera_tool, get_home_tools, get_printer_tool,
                    get_weather_tool)
@@ -31,11 +32,12 @@ __all__ = [
 
 def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
                   tasks=None, facts=None, home=None, weather=None,
-                  skills=None, subagent_runner=None):
+                  skills=None, subagent_runner=None, docs=None):
     """聚合全部工具（memory + 日期 + items + 实体 + 任务 + 事实 + 设备 + 天气）。
 
     skills 是装好的技能（D89），subagent_runner 是只读子任务的入口；两者都由
     Assistant 传入，没传就不注册——没技能时别在模型眼前摆两个空工具。
+    docs 是文档知识库（D105），没启用时同样不注册。
     """
     tools = get_memory_tools(memory, proposals) + [
         get_time_tool(), get_calc_tool(),
@@ -68,4 +70,7 @@ def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
         tools += get_skill_tools(skills)
     if subagent_runner is not None:
         tools.append(get_agent_tool(subagent_runner))
+    # 文档知识库：库没启用、或者索引坏了，就不把 schema 摆在模型眼前
+    if docs is not None and getattr(docs, "enabled", lambda: False)():
+        tools += get_doc_tools(docs)
     return tools

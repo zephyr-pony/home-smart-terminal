@@ -13,11 +13,7 @@ import threading
 from datetime import datetime
 
 from config import MEMORY_DB_PATH
-
-
-def _segment(text):
-    """把中文/数字串逐字符空格化，供 FTS5 检索。"""
-    return " ".join(ch for ch in str(text) if not ch.isspace())
+from domain.textseg import segment as _segment
 
 
 def _escape_like(text):

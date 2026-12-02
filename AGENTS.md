@@ -20,6 +20,8 @@
 | `domain/push.py` | Web Push 订阅：endpoint、密钥、失败计数（SQLite，`data/push.db`） |
 | `domain/prints.py` | 打印记录：文件元数据与出纸结果（SQLite，`data/prints.db`，D65） |
 | `domain/dialogue.py` | 对话记录：原文只留最近几天，给跨天上下文和夜间提炼当原料（SQLite，`data/dialogue.db`，D84） |
+| `domain/docs.py` | 文档知识库：说明书/保修单的文档、切块、FTS5 检索（SQLite，`data/docs.db`，D105） |
+| `domain/textseg.py` | 中文检索分词：逐字空格化，记忆和文档共用同一口径 |
 | `domain/space.py` | 空间隔离：`space_id` 规则、各库/目录路径组合（D68） |
 | `push_sender.py` | Web Push 发送适配器：`pywebpush` 封装，异常统一转结果 |
 | `agent/clarify.py` | 澄清引擎：识别歧义、生成问题、合并回答 |
@@ -30,6 +32,7 @@
 | `agent/shellguard.py` | 危险命令识别：`rm -rf`/关机/`curl\|sh`/动库先复述确认（D86） |
 | `agent/distill.py` | 记忆蒸馏：同主题合并、只重算 summary，深夜/超阈值后台跑（D60） |
 | `agent/profile_miner.py` | 夜间画像提炼：读最近 7 天对话，产出待确认的偏好/习惯候选，习惯会随时间退场（D84/D99） |
+| `agent/docs.py` | 文档知识库编排：来源校验、型号核对、落盘、入库（D105） |
 | `agent/skills.py` | 技能包：`skills/<名字>/SKILL.md` 的发现与加载，只教流程不新增权限（D89） |
 | `agent/subagent.py` | 只读子 agent：多步查证、只回结论，不能写库（D89） |
 | `adapters/mcp_endpoint.py` | MCP 接入点：小智服务端/其它客户端出站连接，暴露 `ask_xiaoma`，读 `_meta` 声纹身份 |
@@ -38,6 +41,7 @@
 | `adapters/shell.py` | 通用命令通道：`/data/work` 持久工作目录、清空环境变量、非 root（D62） |
 | `adapters/shell_worker.py` | 执行通道：以另一个 uid（容器里 `work`）跑模型的命令与代码，读不到正式库（D86） |
 | `adapters/web.py` | 上网查：DuckDuckGo 搜索 + 抓页面正文，不抓内网（D62） |
+| `adapters/doctext.py` | 文档解析：PDF/Word/HTML/图片 → 按页文字；扫描件与整页图走 OCR（D105） |
 | `infra/xiaozhi-server/` | **已停用（2026-11-30）**：原小智侧提醒桥，只留作回退；设备语音已由 `/xiaozhi/*` 接管 |
 | `infra/device-firmware/` | ESP32 固件补丁（待机保连接、开机自连、断线重连、待机看板，D78/D85）：四份 patch + `apply.sh` + 非机密 `sdkconfig.fragment`，不存整棵上游源码 |
 | `infra/ubuntu/` | 迁移到 Ubuntu Server 的部署件：开机拉起 compose、加密备份的 systemd 单元 |
@@ -641,6 +645,29 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 - **主动开口分两档**（用户 2026-12-02 定）：用户自己设的准点提醒照念；**系统自己惦记的事**
   （食材快坏、没办完的事）**只推屏不念**——设备自言自语比不提醒更糟。物品提醒本来就是
   `soft`（D81），这条是对「以后再加硬提醒」的约束。
+
+### 文档知识库（D105，2026-12-02）
+
+回答「这个图标什么意思」「E4 怎么处理」「保修几年」靠的是**说明书原文**，不是模型印象。
+
+- **范围**：只收说明书、保修单、家电类资料。**发票 / 合同 / 体检报告不进**——现在没有
+  鉴权，客厅里谁开口都能问；等有「谁能问什么」的机制再说。
+- **分工**：`adapters/doctext.py` 文件 → 按页文字；`domain/docs.py` 存库切块检索；
+  `agent/docs.py` 管流程（来源、型号核对、落盘）；`tools/docs.py` 三个工具。
+- **找和下载不新开工具**（D62）：模型用 `web_search` → `web_fetch` → `run_python` 下载，
+  再用 `doc_add` 收进来。换台电器只是换个关键词。
+- **型号核对在代码里**：`doc_add(source, product_model)` 扫正文，型号不在就**拒收**，
+  并说清「没看到这个型号」。短于 4 个字符的型号不核（`C1` 这种满篇都是，核了只误伤）。
+  下载的文件落在 `/data/work`（执行通道另一个 uid），`doc_add` 负责拷进 `DATA_DIR/docs`。
+- **解析顺序**：PDF 有文字层 → `pdftotext`；没有才 OCR（`tesseract` + `chi_sim`，容器里装）；
+  HTML 正文是整页图（小米官网手册常见）→ 逐张下载再 OCR。**没装 OCR 要如实报错**，
+  不许把空文本当成功收进去。
+- **去重与版本**：sha256 相同直接返回「已经有这份」；同型号的新版把旧版标 `active=0`
+  （不删，留追溯），检索只看有效的——否则新旧参数一起被捞出来，答案自相矛盾。
+- **检索**：FTS5 + 逐字空格化（`domain/textseg.py`），关键词 AND 优先、OR 兜底；
+  结果带「文件名 · 第 N 页」，正文过 `untrusted.wrap`。先关键词，上千份再上向量（D69）。
+- **原件**在 `DATA_DIR/docs/<sha前20位>`，跟着数据卷进加密备份；**不进 memories、
+  不进对话记录**。网页入口在「设置 → 知识库」，接口 `/api/docs`（GET/POST/DELETE）。
 
 ### Web Push
 

@@ -3321,3 +3321,28 @@ untime_sync / display_sync 和它们的三个常量、两个缓存，签名第�
 
 同一天把 RAG/本地生活的方向也定了（D104）：先 RAG、语料是说明书/保修单、不部署
 Paperless、本地生活先公交+限行。
+
+### RAG 第一块：说明书进库，问问题能说出第几页（2026-12-02，D105）
+
+用户给了个真实语料：小米官网的《米家电饭煲C1说明书》。打开一看是 8 张 5261×3129 的
+整页图，正文只有一句免责声明——所谓「官网 HTML 手册」其实就是扫描件，所以 OCR 这条
+必须有，不能只做「PDF 有文字层」那一半。
+
+落地：
+
+- `adapters/doctext.py`：文件 → 按页文字。PDF 先 `pdftotext`（有文字层就不 OCR），
+  没有文字层才用 `pdfium` 渲染 + `tesseract chi_sim`；HTML 正文是整页图的，逐张下载再
+  OCR；Word/文本直接读。没装 OCR 时如实报错，不许当空文档收进去。
+- `domain/docs.py`：`docs` / `chunks` / `chunks_fts` 三张表，切块 400 字、重叠 60，
+  记页码；同型号新版把旧版标 `active=0`，检索只看有效的；同一个 sha256 直接返回已有那份。
+- `agent/docs.py`：来源校验（只认公网 http(s) 和执行通道工作目录）、**型号核对在代码里**
+  （短于 4 个字符不核）、原件按 sha256 存 `DATA_DIR/docs`。
+- 工具三个：`doc_add` / `doc_search` / `doc_list`；找官网这一步不新开工具，用现有
+  `web_search` / `web_fetch` / `run_python`。
+- 网页入口在「设置 → 知识库」：上传（可选填型号）、列表、删除。接口 `/api/docs`。
+- Dockerfile 装 `tesseract-ocr` + `tesseract-ocr-chi-sim`（几十 MB）；没装时 `doc_add`
+  会明确说「服务器没装 OCR」，而不是收一份空文档。
+- 中文分词抽成 `domain/textseg.py`，记忆和文档共用一份，别两处口径不同。
+
+范围上留了硬边界：**只收说明书/保修单，发票/合同/体检报告不进**——现在没有鉴权，
+客厅里谁开口都能问。

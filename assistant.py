@@ -14,6 +14,7 @@ from datetime import datetime
 
 from config import (
     CONFIRM_WRITE_ACTIONS,
+    DOCS_ENABLED,
     HOT_CONTEXT_ENABLED,
     HOT_CONTEXT_FACTS,
     HOT_CONTEXT_MAX_CHARS,
@@ -45,6 +46,7 @@ from agent.confirm import (
     ConfirmationRequired,
     parse_confirm_actions,
 )
+from agent.docs import DocService
 from agent.entities import EntityService
 from agent.guard import (
     correction_note, guard_false_claim, guard_print_args, guard_write_args,
@@ -64,6 +66,7 @@ from adapters.printer import build_printer, kind_of, pdf_page_count
 from adapters import documents
 from adapters.weather import Weather
 from domain.dialogue import DialogueStore
+from domain.docs import DocStore
 from domain.facts import Facts, PROFILE_PREFIX, profile_subject
 from domain.space import normalize_space_id, space_paths
 from domain.store import AgentStore
@@ -175,7 +178,7 @@ class Assistant:
     def __init__(self, memory=None, llm=None, items=None, clarifier=None,
                  tasks=None, facts=None, home=None, decision_llm=None,
                  printer=None, print_store=None, space_id="default",
-                 dialogue=None):
+                 dialogue=None, docs=None):
         self.space_id = normalize_space_id(space_id)
         self.space = space_paths(self.space_id)
         self.memory = memory or Memory(self.space["memory"])
@@ -198,6 +201,9 @@ class Assistant:
         self.dialogue = dialogue if dialogue is not None else DialogueStore(
             self.space["dialogue"]
         )
+        # 文档知识库（D105）：说明书/保修单。原件在 docs_dir，索引在 docs.db。
+        # 能收的本地文件只限执行通道的工作目录（模型自己的下载落点）。
+        self.docs = docs if docs is not None else self._build_docs()
         # 设备网关（Home Assistant）：没配 HOME_TOKEN 就是 None，工具不注册
         self.home = home if home is not None else build_home()
         # 歧义澄清（实体 + 待澄清动作），写操作前先过一遍
@@ -272,6 +278,7 @@ class Assistant:
             weather=self.weather,
             skills=self.skills,
             subagent_runner=self._run_subagent,
+            docs=self.docs,
         )
         if self.printer_ready:
             self.tools.append(self._printer_tool)
@@ -699,6 +706,16 @@ class Assistant:
                 )
                 self.hot_contexts.pop(oldest, None)
         return text
+
+    def _build_docs(self):
+        """文档知识库按配置建；关掉时连库都不建（测试和不喜欢这个功能的人）。"""
+        if not DOCS_ENABLED:
+            return DocService(None)
+        return DocService(
+            DocStore(self.space["docs"]),
+            docs_dir=self.space["docs_dir"],
+            allowed_dirs=[os.path.join(self.space["dir"], "work")],
+        )
 
     def _invalidate_hot_contexts(self):
         """写库之后作废冻结的热点快照，下一轮重建。

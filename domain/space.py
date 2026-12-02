@@ -19,6 +19,8 @@ from config import (
     AGENT_DB_PATH,
     DATA_DIR,
     DIALOGUE_DB_PATH,
+    DOCS_DB_PATH,
+    DOCS_DIR,
     FACTS_DB_PATH,
     ITEMS_DB_PATH,
     MEMORY_DB_PATH,
@@ -80,6 +82,8 @@ def space_paths(space_id=DEFAULT_SPACE_ID, data_dir=None):
             "push": PUSH_DB_PATH,
             "dialogue": DIALOGUE_DB_PATH,
             "speakers": SPEAKERS_DB_PATH,
+            "docs": DOCS_DB_PATH,
+            "docs_dir": DOCS_DIR,
             "print_files": PRINT_FILES_DIR,
         }
     return {
@@ -94,6 +98,8 @@ def space_paths(space_id=DEFAULT_SPACE_ID, data_dir=None):
         "push": os.path.join(base, "push.db"),
         "dialogue": os.path.join(base, "dialogue.db"),
         "speakers": os.path.join(base, "speakers.db"),
+        "docs": os.path.join(base, "docs.db"),
+        "docs_dir": os.path.join(base, "docs"),
         "print_files": os.path.join(base, "print"),
     }
 

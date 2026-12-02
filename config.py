@@ -289,6 +289,17 @@ PRINT_FILES_DIR = _get("PRINT_FILES_DIR", os.path.join(DATA_DIR, "print"))
 # 多久内算「刚才的文件」；说「再打一份」时自动接上（重启后也算）
 PRINT_REUSE_HOURS = _get_int("PRINT_REUSE_HOURS", 24)
 
+# ---- 文档知识库（D105）----
+# 说明书/保修单这类静态资料：原件放 DOCS_DIR，切块索引进 docs.db。
+# 和数据卷一起进加密备份——说明书丢了很难再找。
+DOCS_ENABLED = _get_bool("DOCS_ENABLED", True)
+DOCS_DB_PATH = _db_path("docs.db", "DOCS_DB_PATH")
+DOCS_DIR = _get("DOCS_DIR", os.path.join(DATA_DIR, "docs"))
+# 上传/下载的单个文档上限；手册常见 5–20MB，扫描版能到 50MB
+DOC_MAX_MB = _get_int("DOC_MAX_MB", 40)
+# 一次解析最多读多少页（防止有人传一本 800 页的产品目录把 CPU 占满）
+DOC_MAX_PAGES = _get_int("DOC_MAX_PAGES", 200)
+
 # ---- 到期提醒 ----
 REMINDER_DAYS = _get_int("REMINDER_DAYS", 3)                    # 未来几天内算"即将到期"
 REMINDER_INTERVAL_SECONDS = _get_int("REMINDER_INTERVAL_SECONDS", 60)  # 后台扫描间隔

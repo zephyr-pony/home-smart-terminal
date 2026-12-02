@@ -11,6 +11,7 @@
 import html as html_lib
 import ipaddress
 import re
+import socket
 import time
 from urllib.parse import quote, urlparse
 
@@ -53,6 +54,11 @@ def _proxies():
     return {"http": value, "https": value}
 
 
+def proxies():
+    """给别的适配器复用同一套代理口径（官方文档也走 WEB_PROXY）。"""
+    return _proxies()
+
+
 def _is_private_host(host):
     """内网/环回地址不抓：提示词注入不该能把家里网络扫一遍。"""
     try:
@@ -60,6 +66,25 @@ def _is_private_host(host):
     except ValueError:
         return False
     return info.is_private or info.is_loopback or info.is_link_local
+
+
+def is_public_url(url):
+    """公网 http(s) 才返回真：内网字面量、以及解析到内网的域名都算不公网。
+
+    查 DNS 是为了挡住「域名看着像官网、其实指向 192.168.x」这种绕法；
+    解析不出来时不拦（交给 requests 报错），否则 DNS 抖一下就把正常链接拒了。
+    """
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname
+    if _is_private_host(host):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return True
+    return not any(_is_private_host(info[4][0]) for info in infos)
 
 
 def _strip_html(html):

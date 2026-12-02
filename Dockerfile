@@ -42,9 +42,12 @@ RUN if [ "$APT_MIRROR" != "deb.debian.org" ]; then \
        fi \
     && rm -rf /var/lib/apt/lists/*
 
-# 读 PDF 正文（file_read）：单独一层，改了不影响上面那层的大缓存
+# 读 PDF 正文（file_read）：单独一层，改了不影响上面那层的大缓存。
+# tesseract 是文档知识库（D105）的兜底 OCR：扫描件/整页图手册才用，
+# 有文字层的 PDF 仍然走 pdftotext，不启动 OCR。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils \
+    && apt-get install -y --no-install-recommends \
+        poppler-utils tesseract-ocr tesseract-ocr-chi-sim \
     && rm -rf /var/lib/apt/lists/*
 
 # 给模型装环境用（D62）：git 拉仓库、curl 下载、node/npm 跑现成的 MCP 工具

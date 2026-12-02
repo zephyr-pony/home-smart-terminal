@@ -258,6 +258,8 @@ docker compose up -d --build
 | `/api/items/receipt` | POST | 上传小票照片（`file`，图片）→ 认出品项、规格和期限，**只回预览不写库**；图片压到 1600px 再送模型，不落盘 |
 | `/api/items/estimate` | GET | 按名字/规格估期限（预览里改完名字就能看到「多久该处理」）：`name` / `spec` |
 | `/api/items/commit` | POST | 预览里改完点「记上」才落库：`{items: [...]}`，期限和「处理动作」在服务端重算；同名物品更新而不是新增 |
+| `/api/docs` | GET / POST | 文档知识库：列表；上传一份说明书（`file` + 可选 `model`），服务端解析、核对型号、切块索引；型号对不上返回 400 |
+| `/api/docs/{id}` | DELETE | 删掉一份文档和它的切块，必须 `confirm=true` |
 | `/api/tasks` | GET | 任务列表，支持 `q` / `status` / `limit` / `offset` |
 | `/api/facts` | GET | 结构化事实列表 / 搜索，支持 `q` / `limit` / `offset` |
 | `/api/entities` | GET | 实体与别名列表，支持 `q` / `type` / `limit` / `offset` |
@@ -506,6 +508,11 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `PRINT_REUSE_HOURS` | `24` | 多久内算「刚才的文件」；「再打一份」不用重传，重启后也算 |
 | `PRINT_FILES_DIR` | `<DATA_DIR>/print` | 打印原件目录（要在卷上，容器重建不丢） |
 | `PRINTS_DB_PATH` | `<DATA_DIR>/prints.db` | 打印记录库（文件 id、结果、CUPS 任务号） |
+| `DOCS_ENABLED` | `1` | 文档知识库（说明书/保修单）开关；`0` 不建库、不注册工具 |
+| `DOC_MAX_MB` | `40` | 单个文档上限（官网手册常见 5–20MB） |
+| `DOC_MAX_PAGES` | `200` | 一次最多解析多少页（扫描件 OCR 很吃 CPU） |
+| `DOCS_DB_PATH` | `<DATA_DIR>/docs.db` | 文档索引库（文档、切块、FTS） |
+| `DOCS_DIR` | `<DATA_DIR>/docs` | 原件目录（按 sha256 命名，重复上传不重复存） |
 
 ## 使用方式
 
@@ -653,7 +660,7 @@ Web Push 也走同一个入口（见上一节）。
 
 ## 隐私说明
 
-- 记忆、物品、任务、事实、打印记录只存在本地 `DATA_DIR`（`memory.db` / `items.db` / `tasks.db` / `facts.db` / `agent.db` / `push.db` / `prints.db` / `dialogue.db`），不上传、不入库
+- 记忆、物品、任务、事实、打印记录、说明书索引只存在本地 `DATA_DIR`（`memory.db` / `items.db` / `tasks.db` / `facts.db` / `agent.db` / `push.db` / `prints.db` / `dialogue.db` / `docs.db`），不上传、不入库
 - 对话原文另存在 `dialogue.db`，默认只留 7 天、过期自动删；设置页能看到存了什么、一键清空，`DIALOGUE_ENABLED=0` 可整体关掉（连库都不建）。夜里提炼出的习惯只是候选，你在网页上点头才写进画像
 - 打印原件留在 `DATA_DIR/print`，按 `PRINT_KEEP_DAYS` 清理；`data/thinking.jsonl` 只是调试观测（可关）
 - 对话文本会发给你在 `.env` 里配置的 LLM 服务（本地服务则不出内网）——这是它回答问题的前提；API 密钥只存在本地 `.env`

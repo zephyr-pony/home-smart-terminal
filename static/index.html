@@ -288,6 +288,10 @@ html, body {
 .db-files { margin-top: 6px; }
 .db-files summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 .db-files .db-line { font-size: 12px; line-height: 1.7; color: var(--text-secondary); }
+/* 知识库上传：型号输入 + 选文件排一行 */
+.docs-upload { display: flex; gap: 8px; align-items: center; margin: 10px 0 6px; flex-wrap: wrap; }
+.docs-upload input[type="text"] { flex: 1 1 12rem; min-width: 0; }
+.docs-upload label { cursor: pointer; }
 .empty { color: var(--text-secondary); font-size: 13px; padding: 10px 0; }
 .subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .subtab {
@@ -935,6 +939,23 @@ html, body {
             <button id="speakers-refresh" class="small-btn" type="button">刷新</button>
           </div>
         </div>
+
+        <div class="section-title">知识库（文档）</div>
+        <div class="card">
+          <div id="docs-status" class="muted">正在检查…</div>
+          <div id="docs-list"></div>
+          <div class="docs-upload">
+            <input id="docs-model" type="text" placeholder="型号（可不填，如 MFB05C1）">
+            <label class="small-btn" for="docs-file">选文件上传</label>
+            <input id="docs-file" type="file" class="hidden"
+                   accept=".pdf,.docx,.txt,.md,.html,.htm,.png,.jpg,.jpeg,.webp">
+          </div>
+          <div class="muted">说明书/保修单。有文字层的 PDF 直接读，扫描件走 OCR（慢一些）。
+            也可以直接跟我说「把 &lt;型号&gt; 的说明书找来」，我会去官网找。</div>
+          <div class="row-actions">
+            <button id="docs-refresh" class="small-btn" type="button">刷新</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -1074,6 +1095,11 @@ html, body {
   var speakersStatus = document.getElementById('speakers-status');
   var speakersList = document.getElementById('speakers-list');
   var speakersRefresh = document.getElementById('speakers-refresh');
+  var docsStatus = document.getElementById('docs-status');
+  var docsList = document.getElementById('docs-list');
+  var docsModel = document.getElementById('docs-model');
+  var docsFile = document.getElementById('docs-file');
+  var docsRefresh = document.getElementById('docs-refresh');
   var thinkingSummary = document.getElementById('thinking-summary');
   var thinkingList = document.getElementById('thinking-list');
   var usageSummary = document.getElementById('usage-summary');
@@ -1249,7 +1275,14 @@ html, body {
       if (!r.ok) {
         // 任何接口遇到 401 都把 token 输入区亮出来，否则用户不知道去哪儿改
         if (r.status === 401) showTokenRow();
-        throw new Error(String(r.status));
+        // 把服务端的 detail 带上（「型号对不上」这类话只有它说得清）
+        return r.text().then(function(body) {
+          var detail = '';
+          try { detail = (JSON.parse(body) || {}).detail || ''; } catch (e) { /* 不是 JSON */ }
+          var error = new Error(String(r.status));
+          error.detail = detail;
+          throw error;
+        });
       }
       return r.json();
     });
@@ -1423,7 +1456,7 @@ html, body {
     if (name === 'board') loadBoard(false);
     if (name === 'overview') loadOverview();
     if (name === 'data') loadData(currentDataKind);
-    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); }
+    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); }
   }
 
   // ================= 看板（D82） =================
@@ -2666,6 +2699,69 @@ html, body {
   }
 
   // ---- 谁的声音（D96 声纹）：只核对和删除，登记在设备上说一句 ----
+  // 知识库（D105）：说明书/保修单。上传 → 服务端解析 + 核型号 + 切块索引。
+  function loadDocs() {
+    if (!docsStatus) return;
+    apiFetch('/api/docs').then(function(d) {
+      if (d.enabled === false) {
+        docsStatus.textContent = '文档知识库没启用（DOCS_ENABLED=0）。';
+        if (docsList) docsList.innerHTML = '';
+        return;
+      }
+      var rows = d.docs || [];
+      docsStatus.textContent = rows.length
+        ? ('收了 ' + rows.length + ' 份文档。问「这个东西怎么用」时我会先从这里找。')
+        : '还没有文档。上传一份说明书，或者直接跟我说「把 XX 的说明书找来」。';
+      if (!docsList) return;
+      docsList.innerHTML = rows.map(function(doc) {
+        var meta = [(doc.pages || 0) + ' 页'];
+        if (doc.model) meta.push(doc.model);
+        if (doc.added_at) meta.push(String(doc.added_at).slice(0, 10));
+        return '<div class="db-line">' + esc(doc.title) +
+          '<span class="muted"> · ' + esc(meta.join(' · ')) + '</span> ' +
+          '<button class="small-btn danger" data-doc="' + esc(doc.id) + '" type="button">删除</button>' +
+          '</div>';
+      }).join('');
+    }).catch(function(err) {
+      docsStatus.textContent = '读取失败：' + requestErrorText(err);
+    });
+  }
+
+  function uploadDoc(file) {
+    if (!file) return;
+    var body = new FormData();
+    body.append('file', file);
+    var model = (docsModel && docsModel.value || '').trim();
+    if (model) body.append('model', model);
+    docsStatus.textContent = '正在解析（扫描件要 OCR，可能要一会儿）…';
+    apiFetch('/api/docs', { method: 'POST', body: body })
+      .then(function(d) {
+        var doc = d.doc || {};
+        docsStatus.textContent = d.status === 'duplicate'
+          ? ('已经有这份了：' + (doc.title || '文档'))
+          : ('收好了：' + (doc.title || '文档') + '（' + (doc.pages || 0) + ' 页）' +
+             (d.model_page ? '，型号在第 ' + d.model_page + ' 页核对上了' : ''));
+        if (docsModel) docsModel.value = '';
+        loadDocs();
+      })
+      .catch(function(err) {
+        // 400 的 detail 才是真原因（型号不对/格式不支持），别只说「HTTP 400」
+        docsStatus.textContent = '没收到：' + (err && err.detail ? err.detail : requestErrorText(err));
+      })
+      .then(function() {
+        if (docsFile) docsFile.value = '';
+      });
+  }
+
+  function deleteDoc(id) {
+    if (!confirm('删掉这份文档？它的切块索引会一起删。')) return;
+    apiFetch('/api/docs/' + encodeURIComponent(id) + '?confirm=true', { method: 'DELETE' })
+      .then(loadDocs)
+      .catch(function(err) {
+        docsStatus.textContent = '删除失败：' + requestErrorText(err);
+      });
+  }
+
   function loadSpeakers() {
     if (!speakersStatus) return;
     apiFetch('/api/speakers').then(function(d) {
@@ -3068,6 +3164,19 @@ html, body {
     speakersList.addEventListener('click', function(e) {
       var btn = e.target.closest ? e.target.closest('button[data-speaker]') : null;
       if (btn) deleteSpeaker(btn);
+    });
+  }
+  // 知识库：刷新 / 上传 / 删除
+  if (docsRefresh) docsRefresh.addEventListener('click', loadDocs);
+  if (docsFile) {
+    docsFile.addEventListener('change', function() {
+      uploadDoc(docsFile.files && docsFile.files[0]);
+    });
+  }
+  if (docsList) {
+    docsList.addEventListener('click', function(e) {
+      var btn = e.target.closest ? e.target.closest('button[data-doc]') : null;
+      if (btn) deleteDoc(btn.getAttribute('data-doc'));
     });
   }
   if (profileList) {

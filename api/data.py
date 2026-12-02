@@ -10,7 +10,7 @@ import base64
 import io
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from agent import lifespan as life
@@ -149,6 +149,73 @@ def build(srv):
         out = {"ok": True}
         out.update(result)
         return out
+
+
+    @router.get("/api/docs")
+    async def api_docs(space: srv.Space = Depends(srv.current_space),
+                       _auth=Depends(srv.require_api_token)):
+        """文档知识库列表（D105）：说明书/保修单。"""
+        docs = getattr(space.assistant, "docs", None)
+        if docs is None or not docs.enabled():
+            return {"ok": True, "enabled": False, "docs": [], "total": 0}
+        rows = await asyncio.to_thread(docs.list_docs)
+        return {"ok": True, "enabled": True, "docs": rows, "total": len(rows)}
+
+
+    @router.post("/api/docs")
+    async def api_docs_upload(file: UploadFile = File(...),
+                              model: str = Form(""), title: str = Form(""),
+                              space: srv.Space = Depends(srv.current_space),
+                              _auth=Depends(srv.require_api_token)):
+        """上传一份说明书进知识库：解析、核对型号、切块索引都在服务端。"""
+        from agent.docs import DocError
+
+        docs = getattr(space.assistant, "docs", None)
+        if docs is None or not docs.enabled():
+            raise HTTPException(status_code=503, detail="文档知识库没启用")
+        limit = int(getattr(srv, "DOC_MAX_MB", 40)) * 1024 * 1024
+        data = await file.read(limit + 1)
+        if not data:
+            raise HTTPException(status_code=400, detail="文件是空的")
+        if len(data) > limit:
+            raise HTTPException(
+                status_code=413,
+                detail="文件太大，最多 %d MB" % int(getattr(srv, "DOC_MAX_MB", 40)),
+            )
+        try:
+            result = await asyncio.to_thread(
+                docs.add, "", model=model.strip(), title=title.strip(),
+                data=data, name=file.filename or "document",
+                source_label="上传",
+            )
+        except DocError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            print("⚠️ 文档入库失败：%s" % exc)
+            raise HTTPException(status_code=502, detail="文档解析失败，换一份试试")
+        doc = result.get("doc") or {}
+        return {
+            "ok": True,
+            "status": result.get("status"),
+            "chunks": result.get("chunks"),
+            "model_page": result.get("model_page"),
+            "doc": doc,
+        }
+
+
+    @router.delete("/api/docs/{doc_id}")
+    async def api_doc_delete(doc_id: int, confirm: bool = False,
+                             space: srv.Space = Depends(srv.current_space),
+                             _auth=Depends(srv.require_api_token)):
+        if not confirm:
+            raise HTTPException(status_code=400, detail="删除需要 confirm=true")
+        docs = getattr(space.assistant, "docs", None)
+        if docs is None or not docs.enabled():
+            raise HTTPException(status_code=503, detail="文档知识库没启用")
+        row = await asyncio.to_thread(docs.remove, doc_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        return {"ok": True, "deleted": row}
 
 
     @router.get("/api/tasks")
