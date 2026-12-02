@@ -882,6 +882,11 @@ git diff --check
 服务器部署用 `sudo /opt/opencode-my/scripts/deploy_server.sh`（服务器自己拉 GitHub →
 重建镜像 → 重建容器 → 健康检查，失败自动回滚）。别再手搓 `git bundle` + `scp`：
 漏掉 `--force-recreate` 的话镜像重建了容器还是旧的，跑的是老代码。
+如果用 sudo 跑过，仓库里会留下 root 拥有的文件（`.git/objects` 尤其致命，之后不带 sudo
+的 `git fetch` 会报 `insufficient permission for adding an object`）——**统一用 xiaoma 自己跑**
+最省事：`cd /opt/opencode-my && TMPDIR=/var/tmp/xiaoma-deploy DEPLOY_LOG=…/deploy.log
+DEPLOY_LOCK=…/deploy.lock bash scripts/deploy_server.sh`（2026-12-02 把历史遗留的
+root 文件 chown 回 xiaoma 之后就这么跑）。
 健康检查通过后它**顺手跑一遍准确率评测**（约 4 分钟，`--no-eval` 跳过），结果和上一份
 一样就不留、有变化才存 `data/eval/`；评测失败只告警，不回滚已部署的服务。
 

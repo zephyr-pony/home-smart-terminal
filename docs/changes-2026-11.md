@@ -3156,3 +3156,8 @@ README 另补四条已完成（设备语音自建、多端投递、整链软测�
   home（设备/天气/摄像头/打印机）、utility（时间/算术/农历）、channels（读文件/跑代码/
   上网/技能/子任务/思考开关），__init__.get_all_tools 原样聚合。工具 schema 一个字没动，
   rom tools import ... 的用法也不变（测试一条没改）。
+
+- 拆完再跑一遍：**评测 45/45**（2026-12-02-tools-split.json，平均 4.1s），和拆之前那份
+  一模一样——schemas 和注册顺序都没动，符合预期。部署时顺手把服务器上历史遗留的 652 个
+  root 文件 chown 回 xiaoma（之前用 sudo 部署留下的，git fetch 报 insufficient permission
+  for adding an object 就是它），以后统一用 xiaoma 自己跑 scripts/deploy_server.sh。
