@@ -1,0 +1,28 @@
+# 立创·实战派 S3 的构建配置（D44 / D85）
+#
+# 用法：打完补丁后 `idf.py menuconfig` 里照这份填，或者把它追加进上游的
+# `sdkconfig.defaults`（ESP-IDF 认 `# CONFIG_X is not set` 这种写法）。
+#
+# **这里是"怎么配"，不是"我的配置"**：下面两处待机屏的地址和令牌故意留空，
+# 谁部署谁填自己的。真实的 sdkconfig 里有 WiFi、设备令牌和服务地址，
+# 永远不要提交（本目录的 README 有说明）。
+
+# ---- 板型 ----
+CONFIG_BOARD_TYPE_LICHUANG_DEV_S3=y
+
+# ---- 唤醒词：MultiNet「小马」（替代内置 WakeNet「你好小智」）----
+# 关掉内置唤醒词，换成命令词模型；多唤醒词靠 wakewords.patch 把逗号分隔的
+# 字符串拆成多条命令写进 index.json。
+# CONFIG_USE_AFE_WAKE_WORD is not set
+CONFIG_USE_CUSTOM_WAKE_WORD=y
+CONFIG_CUSTOM_WAKE_WORD="xiao ma,xiao ma xiao ma,ni hao xiao ma,xiao niu ma"
+CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小马,小马小马,你好小马,小牛马"
+# 数字越小越灵敏；误触发多就调高（真机实测后改，别照抄）
+CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=20
+CONFIG_SR_MN_CN_MULTINET7_QUANT=y
+
+# ---- 待机看板（D85，dashboard.patch 加进来的）----
+# URL 留空 = 整个功能不启用，固件行为和上游一致。
+# 填自己的地址和 DISPLAY_TOKEN —— **这两个值不要提交**。
+CONFIG_XIAOMA_DASHBOARD_URL=""
+CONFIG_XIAOMA_DASHBOARD_TOKEN=""

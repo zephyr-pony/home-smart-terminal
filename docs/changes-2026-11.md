@@ -3300,3 +3300,24 @@ untime_sync / display_sync 和它们的三个常量、两个缓存，签名第�
 手动加「牙膏 120g」估出 60 天、「纸巾 24 包」估出 96 天；改日期为「明天」提交后，
 看板显示「明天吃掉」；同一张票再拍一次走更新分支，列表不会翻倍。
 测试从 28 条加到 45 条，总数 1124。
+
+### 固件发布：补丁是补丁，源码是源码（2026-12-02）
+
+仓库已经公开（MIT），但 `infra/device-firmware/` 里一直只有四份补丁和一份 README。
+想清楚之后的结论是**保持这个形态**，把复现缺的几块补齐：
+
+- 上游 `78/xiaozhi-esp32` 也是 MIT，板级代码（`main/boards/lckfb/szpi-esp32s3/`）是它自带的，
+  我们没改——把整棵树抄进仓库既重复又有归属负担。
+- 新增 `sdkconfig.fragment`：板型、MultiNet 多唤醒词、待机屏的菜单项。**只写怎么配，
+  不写我的值**（URL/令牌留空）。
+- 新增 `apply.sh`：克隆 → 切到 `92d400d` → 按顺序打四份补丁（`reconnect-audio` 必须最后），
+  带 `DRY_RUN=1` 试打。实测在干净克隆上打完，`application.cc/h`、`protocol.h`、
+  `xiaoma_dashboard.cc/h`、`lcd_display.cc`、`build_default_assets.py` 七个文件与
+  烧进设备的那份 **sha256 逐个一致**。
+- README 加了发布说明：上游链接与提交、MIT 归属、**不要提交** `sdkconfig`（WiFi/令牌）、
+  `build/`、`managed_components/` 和带 `DEVICE_TOKEN` 的整包 bin。
+- 一个已知噪声：`wakewords.patch` 打的时候会报 `scripts/build_default_assets.py
+  has type 100644, expected 100755`，是 Windows 上可执行位没进 diff，补丁本身没丢内容。
+
+同一天把 RAG/本地生活的方向也定了（D104）：先 RAG、语料是说明书/保修单、不部署
+Paperless、本地生活先公交+限行。

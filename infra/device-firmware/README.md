@@ -4,6 +4,20 @@
 服务端再想主动说话也没门路。反向提醒（D25）在这个前提下只能等用户先喊一声，
 那就不叫提醒了。
 
+## 发布说明：这里是补丁，不是整棵固件源码
+
+- **上游**：[`78/xiaozhi-esp32`](https://github.com/78/xiaozhi-esp32)，MIT，
+  补丁基于提交 `92d400d`（2026-11-29）。板级代码（`main/boards/lckfb/szpi-esp32s3/`）
+  是上游自带的，我们没有改，所以不重复提交一份源码。
+- **本目录**：四份补丁 + 一份非机密的构建配置（`sdkconfig.fragment`）+ `apply.sh`，
+  同样以仓库的 MIT 发布；使用时请保留上游的 `LICENSE` 和版权声明。
+- **什么不进仓库**：`sdkconfig`（有 WiFi、服务地址、`DEVICE_TOKEN` / `DISPLAY_TOKEN`）、
+  `build/`、`managed_components/`、烧录出来的 `*.bin`。带令牌的整包固件尤其不能发——
+  那等于把家里设备的接入凭据一起发了。
+- **上游还在动**：补丁只保证在 `92d400d` 上干净应用。升级上游先
+  `DRY_RUN=1 bash apply.sh` 试一遍；`dashboard.patch` 动的是 `lcd_display.cc`，
+  冲突概率最高。
+
 这个补丁改三处 `main/application.cc`（以及 `application.h` 的声明）：
 
 1. **开机就把连接建起来，然后停在待机**——重启之后不用等人先喊一声。
@@ -18,6 +32,18 @@
 （不再挂断）+ 新增 `idle_after_voice_time`（安静这么久就下发待机指令）。
 
 ## 怎么打
+
+```bash
+# 一条命令：克隆上游 → 切到 92d400d → 按顺序打四份补丁
+bash infra/device-firmware/apply.sh
+cd xiaozhi-esp32
+idf.py set-target esp32s3
+idf.py menuconfig    # 照 infra/device-firmware/sdkconfig.fragment 填
+idf.py build
+idf.py -p COM<x> flash
+```
+
+手工打（或者想看清楚每一步）就是下面这几行：
 
 ```bash
 git clone https://github.com/78/xiaozhi-esp32.git

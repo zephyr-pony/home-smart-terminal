@@ -39,7 +39,7 @@
 | `adapters/shell_worker.py` | 执行通道：以另一个 uid（容器里 `work`）跑模型的命令与代码，读不到正式库（D86） |
 | `adapters/web.py` | 上网查：DuckDuckGo 搜索 + 抓页面正文，不抓内网（D62） |
 | `infra/xiaozhi-server/` | **已停用（2026-11-30）**：原小智侧提醒桥，只留作回退；设备语音已由 `/xiaozhi/*` 接管 |
-| `infra/device-firmware/` | ESP32 固件补丁（待机保连接、开机自连、断线重连，D78） |
+| `infra/device-firmware/` | ESP32 固件补丁（待机保连接、开机自连、断线重连、待机看板，D78/D85）：四份 patch + `apply.sh` + 非机密 `sdkconfig.fragment`，不存整棵上游源码 |
 | `infra/ubuntu/` | 迁移到 Ubuntu Server 的部署件：开机拉起 compose、加密备份的 systemd 单元 |
 | `infra/installer/` | 一键安装盘：官方 Ubuntu Server ISO → 带 autoinstall 的镜像；iLO（Redfish）挂载、一次性启动、装完找新机 |
 | `infra/xiaozhi-server/voiceprint/` | **已停用（2026-11-30）**：原声纹服务（voiceprint-api + MySQL）；现在声纹在小马进程里（`domain/speakers.py` + CAM++） |
