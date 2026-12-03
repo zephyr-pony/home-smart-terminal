@@ -181,6 +181,13 @@ DEVICE_SPEAKER_MODEL = _get(
 )
 # 余弦相似度阈值：认不出比叫错人好，别为了「都能认出来」调低
 DEVICE_SPEAKER_THRESHOLD = _get_float("DEVICE_SPEAKER_THRESHOLD", 0.65)
+# 没认出声纹的这一轮怎么处理（D110）：
+#   answer = 照常回答（旧行为，声纹只用来称呼）
+#   ignore = 静默回待机，不出声、不进对话记录（电视/背景音误唤醒时用）
+#   brief  = 回一句「没听出是谁，先不聊了」再回待机
+# 只在「库里已登记过人、音频够长、识别没出错」时生效；一个人都没登记时认不出是
+# 必然的，按 ignore 会把全家挡在外面，所以自动退回 answer。
+DEVICE_UNKNOWN_SPEAKER = _get("DEVICE_UNKNOWN_SPEAKER", "ignore").strip().lower()
 # 流式播报（2026-11-30，B 方案）：只对「这一轮确定没有写入」的最终回答边生成
 # 边合成；第一轮不流（模型可能在同一条消息里边说边调写工具）。播放管线出问题时
 # 设 0 退回整段播报，行为与以前一致。

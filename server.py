@@ -48,6 +48,7 @@ from config import (
     DEVICE_VAD_SILENCE_MS,
     DEVICE_SPEAKER_MODEL,
     DEVICE_SPEAKER_THRESHOLD,
+    DEVICE_UNKNOWN_SPEAKER,
     DEVICE_STREAM_REPLY,
     DEVICE_WAKE_ACK,
     DEVICE_WAKE_WORDS,
@@ -1891,6 +1892,10 @@ async def device_voice_ws(websocket: WebSocket):
         wake_words=wake_words, wake_ack=DEVICE_WAKE_ACK,
         endpointer=endpointer, barge_in=barge_in, room=room,
         identify=identify, enroll=enroll,
+        # 没认出声纹怎么处理（D110）：默认静默回待机，电视/背景音不再被当成提问。
+        # 库里一个人都没登记时自动照常回答，见 DeviceSession._unknown_allowed。
+        unknown_voice=DEVICE_UNKNOWN_SPEAKER,
+        speaker_enrolled=lambda: speakers.count() > 0 and speaker_embedder.available(),
         stream_reply=DEVICE_STREAM_REPLY,
         vision={
             # 照片回调地址：优先用 OTA 那次看到的对外地址（Host 带端口），

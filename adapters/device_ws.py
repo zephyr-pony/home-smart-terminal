@@ -94,6 +94,11 @@ SHORT_STOP_LOOKALIKES = "停平皮听亭顶行挺定"
 SHORT_STOP_MS = 700
 # 真听到了但一个字都没识别出来：说一句，别让用户对着空气等
 EMPTY_SPEECH_REPLY = "没听清，再说一遍？"
+# 没认出声纹、又选了 brief 策略时回的那一句（D110）
+UNKNOWN_SPEAKER_REPLY = "没听出是谁，先不聊了。"
+# 声纹至少要这么久才算得准：不到 1 秒的「关灯」音素太少，认不出很正常，不能据此
+# 把人挡掉（D88 的已知风险：短句准确率明显低）。按 60ms 一帧取整。
+MIN_IDENTIFY_FRAMES = max(1, 1000 // FRAME_MS)
 # 唤醒应答的防重复窗口：detect 时已经答过「在呢」，紧接着转成一轮的「小马」
 # 别再答一遍（第二次应答会把用户下一句的开头盖掉）
 WAKE_ACK_REPEAT_SECONDS = 5
@@ -448,7 +453,8 @@ class DeviceSession:
                  stub_text="", transcribe=None, speak_audio=None,
                  wake_words=(), wake_ack="", endpointer=None, barge_in=None,
                  identify=None, enroll=None, vision=None, stream_reply=True,
-                 room="", log=None):
+                 room="", log=None, unknown_voice="answer",
+                 speaker_enrolled=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -471,6 +477,11 @@ class DeviceSession:
         # enroll(name, frames) → 登记结果。都可能是 None（没模型/没接）。
         self._identify = identify
         self._enroll = enroll
+        # 没认出声纹怎么处理（D110）：answer 照常答 / ignore 静默回待机 /
+        # brief 回一句就停。`speaker_enrolled()` 用来判断「库里有没有人」——
+        # 一个人都没有时认不出是必然的，别把全家挡在外面。
+        self.unknown_voice = str(unknown_voice or "answer").strip().lower()
+        self._speaker_enrolled = speaker_enrolled
         # 设备工具（MCP 透传，④）：vision={"url","token"} 让设备拍完照把图 POST 回来。
         # 没有它也能跑，只是拍照会失败（设备自己会报错，模型如实说）。
         self._vision = dict(vision or {})
@@ -1194,6 +1205,24 @@ class DeviceSession:
         except (asyncio.CancelledError, Exception):
             pass
 
+    def _unknown_allowed(self, frames):
+        """没认出声纹时，这一轮要不要照常回答（D110）。
+
+        只在「确实有人登记过、这段音频够长、识别没出错」时才拦。三个条件里
+        任何一个不成立，认不出都不等于「不是家里人」——把主人挡在门外，比被
+        电视吵一句糟得多。
+        """
+        if self.unknown_voice not in ("ignore", "brief"):
+            return True
+        if len(frames) < MIN_IDENTIFY_FRAMES:
+            return True
+        if self._speaker_enrolled is None:
+            return True
+        try:
+            return not self._speaker_enrolled()
+        except Exception:
+            return True
+
     async def _run_turn(self):
         frames, self._frames = self._frames, []
         # 抢答输给别的房间那台：这一轮（同一句话）不出声，直接回待机（D100）。
@@ -1261,7 +1290,9 @@ class DeviceSession:
             return
 
         speaker = None
-        if self._identify is not None and frames:
+        identify_failed = False
+        can_identify = self._identify is not None and bool(frames)
+        if can_identify:
             try:
                 speaker = await asyncio.to_thread(self._identify, frames)
             except asyncio.CancelledError:
@@ -1269,6 +1300,23 @@ class DeviceSession:
             except Exception as exc:
                 self.log.warning("声纹识别失败（这一轮不认人）：%s", exc)
                 speaker = None
+                identify_failed = True
+
+        # 没认出声纹：按策略决定要不要答（D110）。识别过程本身失败不算「不是家里人」，
+        # 照常回答——否则声纹服务抖一下，人就被晾在那儿。
+        if can_identify and speaker is None and not identify_failed \
+                and not self._unknown_allowed(frames):
+            if self.unknown_voice == "brief":
+                await self._speak(UNKNOWN_SPEAKER_REPLY)
+            print("🙅 没认出声纹，这一轮不回答（%d 帧）：%s" % (
+                len(frames), text[:30]), flush=True)
+            if self._endpointer is not None:
+                self._endpointer.reset()
+            await self._send({
+                "type": "session", "state": "idle",
+                "session_id": self.session_id,
+            })
+            return
 
         stream = None
         speak_task = None

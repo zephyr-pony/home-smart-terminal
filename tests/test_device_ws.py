@@ -26,6 +26,17 @@ class FakeAssistant:
         return {"type": "record", "reply": self.reply, "used_tools": ["task_add"]}
 
 
+class _Recorder:
+    """只记下每一轮的文字和声纹，不回答（声纹门槛用）。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def process_text(self, text, client_id=None, **kwargs):
+        self.calls.append((text, kwargs.get("speaker")))
+        return {"type": "chat", "reply": "好。"}
+
+
 class SlowAssistant:
     """卡在这一轮里，用来验证打断：说不完就该停下，不能继续往下念。"""
 
@@ -213,6 +224,24 @@ def _events_until_tts_stop(ws, limit=20):
         event = ws.receive_json()
         events.append(event)
         if event.get("type") == "tts" and event.get("state") == "stop":
+            break
+    return events
+
+
+def _send_frames(ws, session_id, count=20):
+    """发一段够长的音频（≥1 秒）再收尾：声纹门槛按 1 秒算，短了不该拦。"""
+    ws.send_json({"type": "listen", "state": "start", "session_id": session_id})
+    for _ in range(count):
+        ws.send_bytes(b"\x00" * 40)
+    ws.send_json({"type": "listen", "state": "stop", "session_id": session_id})
+
+
+def _events_until_idle(ws, limit=30):
+    events = []
+    for _ in range(limit):
+        event = ws.receive_json()
+        events.append(event)
+        if event.get("type") == "session" and event.get("state") == "idle":
             break
     return events
 
@@ -1505,6 +1534,8 @@ def test_unknown_voice_is_passed_as_nobody(monkeypatch):
 
     recorder = Recorder()
     _configure(monkeypatch, stub="今天天气怎么样", assistant=recorder)
+    # answer = 旧行为：没认出来也照常回答（D110 之后默认是 ignore）
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "answer")
     monkeypatch.setattr(server.opus_codec, "available", lambda: False)
     store = server.Speakers(":memory:", threshold=0.9)
     store.enroll("峰哥", [1.0, 0.0])
@@ -1520,6 +1551,95 @@ def test_unknown_voice_is_passed_as_nobody(monkeypatch):
         _events_until_tts_stop(ws)
 
     assert recorder.calls[0][1] is None
+
+
+def test_unknown_voice_is_ignored_without_answering(monkeypatch):
+    """未登记的声音（电视/客人）默认不回答：不进模型、不出声，直接回待机。"""
+    recorder = _Recorder()
+    _configure(monkeypatch, stub="换做以前这可能是一个公司干几个月的项目",
+               assistant=recorder)
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "ignore")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:", threshold=0.9)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.0, 1.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        _send_frames(ws, session_id, 20)
+        events = _events_until_idle(ws)
+
+    assert recorder.calls == []
+    assert any(e.get("type") == "session" and e.get("state") == "idle"
+               for e in events)
+    # 只把识别结果发到屏幕，不发 tts
+    assert any(e.get("type") == "stt" for e in events)
+    assert not any(e.get("type") == "tts" for e in events)
+
+
+def test_unknown_voice_brief_mode_says_one_line(monkeypatch):
+    """brief：回一句就停，不展开、不进模型。"""
+    recorder = _Recorder()
+    _configure(monkeypatch, stub="换做以前这可能是一个公司干几个月的项目",
+               assistant=recorder)
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "brief")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:", threshold=0.9)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.0, 1.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        _send_frames(ws, session_id, 20)
+        events = _events_until_idle(ws)
+
+    assert recorder.calls == []
+    spoken = [e.get("text") for e in events if e.get("type") == "tts"
+              and e.get("state") == "sentence_start"]
+    assert spoken and "没听出是谁" in spoken[0]
+
+
+def test_unknown_voice_still_answered_when_nobody_is_enrolled(monkeypatch):
+    """一个人都没登记：认不出是必然的，ignore 不能把全家挡在外面。"""
+    recorder = _Recorder()
+    _configure(monkeypatch, stub="今天天气怎么样", assistant=recorder)
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "ignore")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:")
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.0, 1.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        _send_frames(ws, session_id, 20)
+        _events_until_tts_stop(ws)
+
+    assert recorder.calls and recorder.calls[0][0] == "今天天气怎么样"
+
+
+def test_short_utterance_is_not_blocked_by_speaker_gate(monkeypatch):
+    """不到 1 秒的「关灯」声纹算不准，不能因此把人挡掉（D88 已知风险）。"""
+    recorder = _Recorder()
+    _configure(monkeypatch, stub="关灯", assistant=recorder)
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "ignore")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:", threshold=0.9)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.0, 1.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        _send_frames(ws, session_id, 3)
+        _events_until_tts_stop(ws)
+
+    assert recorder.calls and recorder.calls[0][0] == "关灯"
 
 
 def test_speaker_enroll_tool_saves_this_turns_voice(monkeypatch):
