@@ -2958,7 +2958,8 @@ html, body {
       if (rulesGaps) {
         rulesGaps.textContent = gaps.length
           ? ('还没收录：' + gaps.map(function(gap) {
-              return gap.city + '（问过 ' + (gap.count || 1) + ' 次）';
+              var day = String(gap.asked_at || '').slice(0, 10);
+              return gap.city + (day ? '（' + day + ' 问过）' : '');
             }).join('、') + '。再问一次我会去查官方公告。')
           : '';
       }

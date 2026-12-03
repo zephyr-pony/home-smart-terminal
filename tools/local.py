@@ -268,7 +268,8 @@ def _restriction(amap, vehicles, rules, city, plate, plate_kind):
             "（配了才用）。再搜「%s 交警 限行 通告」「%s 公安局 限行措施」，"
             "用 web_fetch 打开政府/交警页面；找到原文后调 rule_propose 记成待确认。"
             "**最多换两次关键词**，还没有就停下照实说没找到，不要凭记忆答，"
-            "也不要反复搜同一类词。"
+            "也不要反复搜同一类词。**没查到原文时不要说出任何限行时段、尾号或范围**"
+            "（哪怕是「大概」「通常」），只给官方入口和查询办法。"
             % (city, city)
         )
         return "\n".join(lines)

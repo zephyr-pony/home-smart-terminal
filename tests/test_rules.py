@@ -29,6 +29,7 @@ def test_missing_rule_message_points_to_official_entry():
     assert "官方入口" in text
     assert "gaj.sh.gov.cn" in text
     assert "rule_propose" in text
+    assert "不要说出任何限行时段" in text
 
 
 def test_seed_hangzhou_is_active():
