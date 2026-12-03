@@ -134,7 +134,8 @@ def get_capability_tools():
             description=(
                 "打开一个网页，返回去掉标签的正文（最多约 6000 字）。"
                 "搜索结果摘要说不清时用它看原文，尤其是政府通知、公告、文档、README、报错页。"
-                "只支持 http/https，不抓内网地址。"
+                "只支持 http/https，不抓内网地址；**不要拿它打开搜索引擎结果页**"
+                "（Google/百度/必应的结果页要 JS，抓回来是空的），搜索用 web_search。"
             ),
             properties={
                 "url": {"type": "string", "description": "http/https 地址"},

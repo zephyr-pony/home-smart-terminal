@@ -43,6 +43,8 @@ def official_note(city):
         return ""
     name, url = rows[0]
     host = urlparse(url).netloc
+    if host.startswith("www."):
+        host = host[4:]
     return (
         "官方入口：%s %s\n"
         "先打开这个入口找「限行 / 通告 / 交通管理」栏目；"

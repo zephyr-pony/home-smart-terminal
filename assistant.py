@@ -1750,7 +1750,12 @@ class Assistant:
                 answer = "这一步我没走通，能再发一次吗？"
             break
         else:
-            answer = "抱歉，我绕晕了，能再说一遍吗？"
+            # 查资料查满了轮次：用户要的是一句实话，不是「再说一遍」。
+            if used_tool_names & {"web_search", "web_fetch"}:
+                answer = ("我查了一圈，没找到能确认的官方原文，不敢凭印象答。"
+                          "你把看到的官方链接发我，我接着核对。")
+            else:
+                answer = "抱歉，我绕晕了，能再说一遍吗？"
 
         # 写进去之后必须让热点快照失效：否则同一天里改过的户号/删掉的记忆，
         # 下一轮还会从「已知信息」里被当成事实念出来（见 _invalidate_hot_contexts）

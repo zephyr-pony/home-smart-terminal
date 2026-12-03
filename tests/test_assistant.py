@@ -109,6 +109,17 @@ def _stop_reply(content):
     return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
 
 
+def test_research_loop_exhausted_says_no_source():
+    llm = ScriptedLLM([_tool_call_reply("web_search", {"query": "上海 限行"})])
+    assistant = make_assistant(llm=llm)
+    assistant.max_agent_loops = 1
+
+    result = assistant.process_text("上海限行吗", "test-research-loop")
+
+    assert "没找到能确认的官方原文" in result["reply"]
+    assert "绕晕" not in result["reply"]
+
+
 def test_decision_llm_used_only_on_first_turn():
     """第一轮换模型：决策轮用它，工具结果回来那轮用回答模型。"""
     decision = ScriptedLLM([_tool_call_reply("task_list", {})])
