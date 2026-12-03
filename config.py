@@ -250,6 +250,12 @@ WEATHER_CITY = _get("WEATHER_CITY", "")
 WEATHER_LAT = _get("WEATHER_LAT", "")
 WEATHER_LON = _get("WEATHER_LON", "")
 
+# ---- 本地生活（D106，高德 Web 服务）----
+# 只做公交线路/站点和换乘；没有 Key 就不注册这三个工具。
+# 城市优先取 facts 的「家 / 所在城市」，这里只作兜底。
+AMAP_KEY = _get("AMAP_KEY", "")
+AMAP_CITY = _get("AMAP_CITY", "")
+
 # ---- 热点上下文（D58）----
 # 会话开始时把画像、常用事实、最近记忆注入 system prompt，会话内不变（冻结快照）。
 # 目的是省掉「查一次记忆」那一轮 LLM（语音场景约 2-5 秒），所以必须小：

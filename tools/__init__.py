@@ -15,6 +15,7 @@ from .facts import get_entity_tools, get_fact_tools, get_profile_tools
 from .home import (get_camera_tool, get_home_tools, get_printer_tool,
                    get_weather_tool)
 from .items import get_items_tools
+from .local import get_local_tools
 from .memory import get_memory_tools
 from .search import get_family_search_tool
 from .tasks import get_task_tools
@@ -25,13 +26,13 @@ __all__ = [
     "get_entity_tools", "get_fact_tools", "get_profile_tools",
     "get_family_search_tool", "get_time_tool", "get_calc_tool",
     "get_lunar_tool", "get_weather_tool", "get_home_tools", "get_camera_tool",
-    "get_file_tools", "get_capability_tools", "get_skill_tools",
+    "get_local_tools", "get_file_tools", "get_capability_tools", "get_skill_tools",
     "get_agent_tool", "get_thinking_tool", "get_printer_tool",
 ]
 
 
 def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
-                  tasks=None, facts=None, home=None, weather=None,
+                  tasks=None, facts=None, home=None, weather=None, amap=None,
                   skills=None, subagent_runner=None, docs=None):
     """聚合全部工具（memory + 日期 + items + 实体 + 任务 + 事实 + 设备 + 天气）。
 
@@ -60,6 +61,9 @@ def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
         tools += get_home_tools(home)
     if weather is not None:
         tools.append(get_weather_tool(weather))
+    # 本地生活（D106）：公交/换乘；没配高德 Key 时 amap 是空壳，不给模型看空工具
+    if amap is not None and getattr(amap, "enabled", lambda: False)():
+        tools += get_local_tools(amap)
     # 摄像头只在带摄像头的终端上可用；assistant 会按入口决定给不给模型看这个 schema
     tools.append(get_camera_tool())
     # 文件读写同样只在带附件的那一轮露出来
