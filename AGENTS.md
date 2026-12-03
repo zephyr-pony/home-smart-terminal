@@ -659,9 +659,13 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 - **型号核对在代码里**：`doc_add(source, product_model)` 扫正文，型号不在就**拒收**，
   并说清「没看到这个型号」。短于 4 个字符的型号不核（`C1` 这种满篇都是，核了只误伤）。
   下载的文件落在 `/data/work`（执行通道另一个 uid），`doc_add` 负责拷进 `DATA_DIR/docs`。
-- **解析顺序**：PDF 有文字层 → `pdftotext`；没有才 OCR（`tesseract` + `chi_sim`，容器里装）；
-  HTML 正文是整页图（小米官网手册常见）→ 逐张下载再 OCR。**没装 OCR 要如实报错**，
-  不许把空文本当成功收进去。
+- **解析顺序**：PDF 有文字层 → `pdftotext`；没有才 OCR；HTML 正文是整页图
+  （小米官网手册常见）→ 逐张下载再 OCR。**没装 OCR 要如实报错**，不许把空文本当成功收进去。
+- **OCR 引擎优先 RapidOCR，tesseract 只做兜底**（2026-12-03 实测）：同一页小米手册，
+  tesseract 把「烹饪」认成「豪饪」、把「煮饭」认成「者饭」，用户照原词查不到；RapidOCR
+  全对，每页约 6 秒（2200px），9 页整份约 50 秒。tesseract 留着是因为镜像里已有，
+  RapidOCR 初始化失败时还能读。opencv 钉 4.x——5.x 要 numpy>=2，会顶掉 `sherpa-onnx`
+  依赖的 numpy 1.26。
 - **去重与版本**：sha256 相同直接返回「已经有这份」；同型号的新版把旧版标 `active=0`
   （不删，留追溯），检索只看有效的——否则新旧参数一起被捞出来，答案自相矛盾。
 - **检索**：FTS5 + 逐字空格化（`domain/textseg.py`），关键词 AND 优先、OR 兜底；

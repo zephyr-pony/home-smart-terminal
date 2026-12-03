@@ -2,7 +2,7 @@
 
 重点不是「模型答得好不好」，而是几条会真出事的规矩：
 - 型号对不上就不收（宁可没有，也不要一份「长得很像」的说明书）；
-- 有文字层不 OCR（快十倍），没有才 OCR，缺 tesseract 要如实报错；
+- 有文字层不 OCR（快十倍），没有才 OCR，缺 OCR 引擎要如实报错；
 - 同一份文件重复收不会变成两条；
 - 检索结果一定带页码和文件名。
 """
@@ -130,12 +130,39 @@ def test_html_text_is_parsed_without_ocr():
 
 
 def test_scanned_pdf_without_ocr_reports_clearly(monkeypatch):
-    """没有文字层又没装 tesseract：要报「没装 OCR」，不能当空文档收进去。"""
+    """没有文字层又没装 OCR：要报「没装 OCR」，不能当空文档收进去。"""
     monkeypatch.setattr(doctext, "ocr_available", lambda: False)
     monkeypatch.setattr(doctext, "_pdftotext", lambda data: "")
     with pytest.raises(doctext.DocTextError) as exc:
         doctext.parse_bytes(b"%PDF-1.4 fake", name="scan.pdf")
     assert "OCR" in str(exc.value)
+
+
+def test_ocr_prefers_rapidocr(monkeypatch):
+    """装了 rapidocr 就不该再花时间跑 tesseract（质量差一档）。"""
+    from PIL import Image
+
+    calls = []
+    monkeypatch.setattr(doctext, "_rapid_ocr", lambda: object())
+    monkeypatch.setattr(
+        doctext, "_ocr_rapid",
+        lambda engine, image: calls.append("rapid") or "开始键在右侧",
+    )
+    monkeypatch.setattr(
+        doctext, "_ocr_tesseract",
+        lambda image: calls.append("tesseract") or "错的",
+    )
+    assert doctext._ocr_image(Image.new("RGB", (8, 8))) == "开始键在右侧"
+    assert calls == ["rapid"]
+
+
+def test_ocr_falls_back_to_tesseract(monkeypatch):
+    """rapidocr 没装（或这一页空）时退回 tesseract，不让整份文档失败。"""
+    from PIL import Image
+
+    monkeypatch.setattr(doctext, "_rapid_ocr", lambda: None)
+    monkeypatch.setattr(doctext, "_ocr_tesseract", lambda image: "开始键")
+    assert doctext._ocr_image(Image.new("RGB", (8, 8))) == "开始键"
 
 
 def test_tools_add_search_list(tmp_path):

@@ -4,11 +4,11 @@
 
 三条路径，按可靠程度从高到低：
 1. PDF 有文字层 → `pdftotext`，快，准；
-2. 扫描件（PDF 没有文字 / 整页是图）→ `pdfium` 渲染 + `tesseract` 中文 OCR；
+2. 扫描件（PDF 没有文字 / 整页是图）→ `pdfium` 渲染 + OCR；
 3. HTML 正文是几张整页图（小米这类官网手册常见）→ 逐张下载再 OCR。
 
+OCR 优先用 RapidOCR，没装才退回 tesseract；两个都没有就如实报错。
 OCR 是**兜底**，不是主路径：先花几十毫秒判断有没有文字层，没有才花几十秒 OCR。
-不装 tesseract 时如实报「服务器没装 OCR」，不要拿空字符串当成功。
 
 这里只管「文件 → 文字」，不碰数据库；落盘和索引在 `domain/docs.py` 与
 `agent/docs.py`。
@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import zipfile
 from urllib.parse import urljoin
 
@@ -40,7 +41,7 @@ class DocTextError(RuntimeError):
 
 
 def ocr_available():
-    return bool(shutil.which("tesseract"))
+    return _rapid_ocr() is not None or bool(shutil.which("tesseract"))
 
 
 def parse_file(path, name="", title=""):
@@ -114,7 +115,7 @@ def _parse_pdf(data, title=""):
     if pages:
         return {"title": title, "kind": "pdf", "pages": pages}
     raise DocTextError(
-        "这个 PDF 没有文字层，服务器又没装 OCR（tesseract），读不出来"
+        "这个 PDF 没有文字层，服务器又没装 OCR（rapidocr / tesseract），读不出来"
     )
 
 
@@ -270,9 +271,43 @@ def _download(url):
         response.close()
 
 
+_RAPID = {"engine": None, "failed": False}
+_RAPID_INIT_LOCK = threading.Lock()
+_RAPID_RUN_LOCK = threading.Lock()
+
+
+def _rapid_ocr():
+    """RapidOCR 单例；没装或初始化失败返回 None。
+
+    为什么优先用它（2026-12-03 用小米整页图手册实测）：tesseract 的中文模型
+    把「烹饪」认成「豪饪/毫饪」、把「煮饭」认成「者饭」，用户照原词根本查不到；
+    同一页 RapidOCR 全对，每页多两三秒。tesseract 仍留在镜像里做兜底。
+    """
+    if _RAPID["engine"] is not None:
+        return _RAPID["engine"]
+    if _RAPID["failed"]:
+        return None
+    with _RAPID_INIT_LOCK:
+        if _RAPID["engine"] is None and not _RAPID["failed"]:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+                _RAPID["engine"] = RapidOCR()
+            except Exception:
+                # 没装或模型坏了都退回 tesseract，不让整份说明书失败
+                _RAPID["failed"] = True
+    return _RAPID["engine"]
+
+
+def _ocr_rapid(engine, image):
+    import numpy as np
+    with _RAPID_RUN_LOCK:      # onnxruntime 会话不保证并发安全
+        result, _ = engine(np.array(image))
+    if not result:
+        return ""
+    return _clean_ocr("\n".join(str(item[1]) for item in result))
+
+
 def _ocr_image(image):
-    if not ocr_available():
-        raise DocTextError("服务器没装 OCR（tesseract），扫描件读不了")
     from PIL import Image
     if image.mode not in ("L", "RGB"):
         image = image.convert("RGB")
@@ -281,11 +316,32 @@ def _ocr_image(image):
         image = image.resize(
             (OCR_MAX_WIDTH, max(1, int(image.height * ratio))), Image.LANCZOS
         )
+    engine = _rapid_ocr()
+    failed = False
+    if engine is not None:
+        try:
+            text = _ocr_rapid(engine, image)
+            if text.strip():
+                return text
+        except Exception:
+            failed = True
+        if not shutil.which("tesseract"):
+            if failed:
+                raise DocTextError("OCR 失败，服务器也没装 tesseract 兜底")
+            return ""
+    return _ocr_tesseract(image)
+
+
+def _ocr_tesseract(image):
+    tool = shutil.which("tesseract")
+    if not tool:
+        raise DocTextError("服务器没装 OCR（rapidocr / tesseract），扫描件读不了")
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     try:
         result = subprocess.run(
-            ["tesseract", "-", "-", "-l", "chi_sim", "--psm", "6"],
+            # psm 3 是自动分栏：整页手册按左右两栏排，psm 6 会把两栏的字串在一起
+            [tool, "-", "-", "-l", "chi_sim+eng", "--psm", "3"],
             input=buffer.getvalue(), capture_output=True, timeout=180,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

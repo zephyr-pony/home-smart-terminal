@@ -19,6 +19,12 @@ pillow==11.3.0
 openpyxl==3.1.5
 # 农历/节气/传统节日（D72）：纯 Python 的 1900–2099 年月表，离线、无其它依赖
 cnlunar==0.2.5
+# 文档知识库的 OCR（D105）：中文识别质量比 tesseract 好一档（tesseract 会把
+# 「烹饪」认成「豪饪」），tesseract 仍留在镜像里做兜底。
+# opencv 必须钉 4.x：5.x 要求 numpy>=2，而 sherpa-onnx 是按 numpy 1.26 钉的。
+rapidocr-onnxruntime==1.4.4
+opencv-python==4.10.0.84
+onnxruntime==1.32.0
 # 设备语音识别（D96 阶段②）：ONNX Runtime 跑 SenseVoice int8，载入后约 400MB。
 # 不用 FunASR——同一个模型 PyTorch 版常驻 3.2GB，产品 4GB 的 BOM 装不下。
 # 模型本体在数据卷上（scripts/fetch_asr_model.py），不在这个包里。
