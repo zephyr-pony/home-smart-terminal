@@ -27,7 +27,10 @@ chinesecalendar==1.11.0
 # opencv 必须钉 4.x：5.x 要求 numpy>=2，而 sherpa-onnx 是按 numpy 1.26 钉的。
 rapidocr-onnxruntime==1.4.4
 opencv-python==4.10.0.84
-onnxruntime==1.32.0
+# onnxruntime 1.20 起不再发 cp39 轮子、1.25 起要求 3.11；3.9/3.10 用最后一个
+# 有 cp39/cp310 轮子的 1.19.2（OCR 只用基础推理，1.4.4 只要求 >=1.7）。
+onnxruntime==1.32.0; python_version >= "3.11"
+onnxruntime==1.19.2; python_version < "3.11"
 # 设备语音识别（D96 阶段②）：ONNX Runtime 跑 SenseVoice int8，载入后约 400MB。
 # 不用 FunASR——同一个模型 PyTorch 版常驻 3.2GB，产品 4GB 的 BOM 装不下。
 # 模型本体在数据卷上（scripts/fetch_asr_model.py），不在这个包里。
