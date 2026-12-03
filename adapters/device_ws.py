@@ -99,6 +99,9 @@ UNKNOWN_SPEAKER_REPLY = "没听出是谁，先不聊了。"
 # 声纹至少要这么久才算得准：不到 1 秒的「关灯」音素太少，认不出很正常，不能据此
 # 把人挡掉（D88 的已知风险：短句准确率明显低）。按 60ms 一帧取整。
 MIN_IDENTIFY_FRAMES = max(1, 1000 // FRAME_MS)
+# 「记住我的声音」这类话不能被声纹门槛挡住：先有鸡还是先有蛋——新来的人还没登记，
+# 认不出就被 ignore 掉，就永远登记不上（D110）。
+ENROLL_HINTS = ("记住我的声音", "记下我的声音", "录入我的声音", "登记我的声音")
 # 唤醒应答的防重复窗口：detect 时已经答过「在呢」，紧接着转成一轮的「小马」
 # 别再答一遍（第二次应答会把用户下一句的开头盖掉）
 WAKE_ACK_REPEAT_SECONDS = 5
@@ -1205,14 +1208,16 @@ class DeviceSession:
         except (asyncio.CancelledError, Exception):
             pass
 
-    def _unknown_allowed(self, frames):
+    def _unknown_allowed(self, frames, text=""):
         """没认出声纹时，这一轮要不要照常回答（D110）。
 
         只在「确实有人登记过、这段音频够长、识别没出错」时才拦。三个条件里
         任何一个不成立，认不出都不等于「不是家里人」——把主人挡在门外，比被
-        电视吵一句糟得多。
+        电视吵一句糟得多。要求登记声音的那一句也放行，否则新来的人永远登记不上。
         """
         if self.unknown_voice not in ("ignore", "brief"):
+            return True
+        if any(hint in (text or "") for hint in ENROLL_HINTS):
             return True
         if len(frames) < MIN_IDENTIFY_FRAMES:
             return True
@@ -1305,7 +1310,7 @@ class DeviceSession:
         # 没认出声纹：按策略决定要不要答（D110）。识别过程本身失败不算「不是家里人」，
         # 照常回答——否则声纹服务抖一下，人就被晾在那儿。
         if can_identify and speaker is None and not identify_failed \
-                and not self._unknown_allowed(frames):
+                and not self._unknown_allowed(frames, text):
             if self.unknown_voice == "brief":
                 await self._speak(UNKNOWN_SPEAKER_REPLY)
             print("🙅 没认出声纹，这一轮不回答（%d 帧）：%s" % (

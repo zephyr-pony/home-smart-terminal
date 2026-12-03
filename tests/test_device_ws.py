@@ -1579,6 +1579,26 @@ def test_unknown_voice_is_ignored_without_answering(monkeypatch):
     assert not any(e.get("type") == "tts" for e in events)
 
 
+def test_unknown_voice_can_still_enroll(monkeypatch):
+    """要先能登记声音才谈得上认人：「记住我的声音」不能被门槛挡住（D110）。"""
+    recorder = _Recorder()
+    _configure(monkeypatch, stub="记住我的声音，我叫小明", assistant=recorder)
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "ignore")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: False)
+    store = server.Speakers(":memory:", threshold=0.9)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "speaker_embedder", _FakeEmbedder([0.0, 1.0]))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        _send_frames(ws, session_id, 20)
+        _events_until_tts_stop(ws)
+
+    assert recorder.calls and recorder.calls[0][0] == "记住我的声音，我叫小明"
+
+
 def test_unknown_voice_brief_mode_says_one_line(monkeypatch):
     """brief：回一句就停，不展开、不进模型。"""
     recorder = _Recorder()

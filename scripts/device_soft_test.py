@@ -1,13 +1,19 @@
 """设备链路软测试：不开真机，用合成语音把整条链跑一遍（有断言）。
 
 和 `scripts/xiaozhi_probe.py` 的分工：探针是「人工看一眼」，这里是**回归**——
-改完设备链路跑一遍就知道有没有坏。五个场景都不写库（只问、不听、不记）：
+改完设备链路跑一遍就知道有没有坏。五个场景都不写业务库（只问、不听、不记）：
 
+    0. 临时登记合成音色   见下（D110：未登记的声音默认不回答）
     1. 识别 + 回答 + 首包   问「今天有什么提醒」
     2. 唤醒应答             detect 文本=小马，应该回一句「在呢」
     3. 多终端抢答           两台同时 detect，只能有一台应答（D100）
     4. 播报中喊停           播报中发一段「停」，应该在几秒内停住
     5. 结束会话             「我睡了」→ 告别 + session idle
+
+为什么先登记：`DEVICE_UNKNOWN_SPEAKER=ignore`（默认）时，没认出声纹的一轮会被
+静默丢掉。合成语音是 edge-tts 的固定音色，跟家里人不一样，所以脚本先让它说
+「记住我的声音，我叫软测试」把这个音色临时登记上，跑完再删掉——否则除了唤醒
+应答，后面的场景都会「没有回答」。
 
 用法（容器里最省事：ffmpeg、令牌、模型都在）：
 
@@ -31,6 +37,7 @@ import os
 import sys
 import time
 
+import requests
 import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +48,7 @@ from xiaozhi_probe import (  # noqa: E402
 
 # 每个场景一个新设备号：服务端按 device-id 分会话上下文，别互相串
 DEVICE_IDS = {
+    "登记": "aa:bb:cc:dd:ee:00",
     "识别": "aa:bb:cc:dd:ee:01",
     "唤醒": "aa:bb:cc:dd:ee:02",
     "打断": "aa:bb:cc:dd:ee:03",
@@ -48,6 +56,8 @@ DEVICE_IDS = {
     "抢答A": "aa:bb:cc:dd:ee:05",
     "抢答B": "aa:bb:cc:dd:ee:06",
 }
+# 临时登记的合成音色名字：跑完删掉，别在声纹库里留下一个 edge-tts 的声音
+PROBE_SPEAKER = "软测试"
 
 FAST_FIRST_AUDIO_SECONDS = 15   # 首包超过这个就算卡住（正常 3–8 秒）
 INTERRUPT_SECONDS = 6           # 喊停后这么久还没停，算没打断
@@ -131,6 +141,50 @@ async def wait_tts_stop(ws, timeout):
             elif payload.get("state") == "stop":
                 break
     return sentences, audio, first_audio, events
+
+
+# ---------- 临时声纹（D110）----------
+
+def _api(args, method, path, api_token):
+    """调小马的 API（只用来核对/清理临时声纹）。"""
+    response = requests.request(
+        method, args.api.rstrip("/") + path,
+        headers={"Authorization": "Bearer " + api_token}, timeout=30)
+    response.raise_for_status()
+    return response.json()
+
+
+def _probe_speaker_state(args, api_token):
+    """返回 (声纹是否启用, 临时名字在不在)。"""
+    try:
+        body = _api(args, "GET", "/api/speakers", api_token)
+    except Exception as exc:  # 查不到就按「没启用」处理，别挡住测试
+        print("提示：查不到声纹列表（%s）" % exc, file=sys.stderr)
+        return False, False
+    names = [row.get("name") for row in body.get("speakers") or []]
+    return bool(body.get("enabled")), PROBE_SPEAKER in names
+
+
+def _delete_probe_speaker(args, api_token):
+    try:
+        _api(args, "DELETE",
+             "/api/speakers/" + requests.utils.quote(PROBE_SPEAKER), api_token)
+        return True
+    except Exception as exc:
+        print("⚠️ 临时声纹没删掉（%s）：到网页「设置 → 谁的声音」删一下"
+              % exc, file=sys.stderr)
+        return False
+
+
+async def enroll_probe(args, api_token):
+    """用合成语音说「记住我的声音」，让服务端把这一轮的录音登记成临时声纹。"""
+    packets = synth_user_audio(
+        "记住我的声音，我叫%s" % PROBE_SPEAKER, args.api, api_token)
+    async with device(args.ws, args.token, DEVICE_IDS["登记"]) as (ws, sid):
+        await say(ws, sid, packets)
+        await wait_tts_stop(ws, args.timeout)
+    _, present = _probe_speaker_state(args, api_token)
+    return present
 
 
 # ---------- 场景 ----------
@@ -342,6 +396,8 @@ def main():
     parser.add_argument("--only", default="", help="只跑名字里含这个词的场景")
     parser.add_argument("--timeout", type=int, default=60,
                         help="单个场景等回答的上限（秒）")
+    parser.add_argument("--no-enroll", action="store_true",
+                        help="不临时登记合成音色（服务端 DEVICE_UNKNOWN_SPEAKER=answer 时可跳过）")
     args = parser.parse_args()
 
     api_token = os.environ.get("API_TOKEN", "")
@@ -351,23 +407,43 @@ def main():
     if not args.token:
         print("提示：没设 DEVICE_TOKEN，服务端会直接断开", file=sys.stderr)
 
+    probe_added = False
     failures = 0
-    for name, scenario in SCENARIOS:
-        if args.only and args.only not in name:
-            continue
-        started = time.monotonic()
-        try:
-            ok, detail = asyncio.run(scenario(args, api_token))
-        except Exception as exc:  # 连不上/超时都算这个场景失败，别中断后面
-            ok, detail = False, "异常：%s" % exc
-            if os.environ.get("SOFT_TEST_DEBUG"):
-                import traceback
-                traceback.print_exc()
-        seconds = time.monotonic() - started
-        print("%s %s（%.1fs）：%s" % (
-            "✅" if ok else "❌", name, seconds, detail))
-        if not ok:
-            failures += 1
+    try:
+        if not args.no_enroll:
+            enabled, present = _probe_speaker_state(args, api_token)
+            if present:
+                # 上一次跑到一半留下的（或音色变了）：先删掉再重录
+                _delete_probe_speaker(args, api_token)
+                present = False
+            if enabled:
+                print("…… 临时登记合成音色「%s」" % PROBE_SPEAKER)
+                if asyncio.run(enroll_probe(args, api_token)):
+                    probe_added = True
+                else:
+                    print("⚠️ 合成音色没登记上：服务端若是 DEVICE_UNKNOWN_SPEAKER=ignore，"
+                          "后面的回答场景会被静默丢掉", file=sys.stderr)
+
+        for name, scenario in SCENARIOS:
+            if args.only and args.only not in name:
+                continue
+            started = time.monotonic()
+            try:
+                ok, detail = asyncio.run(scenario(args, api_token))
+            except Exception as exc:  # 连不上/超时都算这个场景失败，别中断后面
+                ok, detail = False, "异常：%s" % exc
+                if os.environ.get("SOFT_TEST_DEBUG"):
+                    import traceback
+                    traceback.print_exc()
+            seconds = time.monotonic() - started
+            print("%s %s（%.1fs）：%s" % (
+                "✅" if ok else "❌", name, seconds, detail))
+            if not ok:
+                failures += 1
+    finally:
+        if probe_added:
+            if _delete_probe_speaker(args, api_token):
+                print("已删除临时声纹「%s」" % PROBE_SPEAKER)
 
     print("—— %s（%d 个场景失败）" % (
         "全部通过" if failures == 0 else "有失败", failures))
