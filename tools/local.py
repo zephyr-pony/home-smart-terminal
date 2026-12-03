@@ -258,9 +258,10 @@ def _restriction(amap, vehicles, rules, city, plate, plate_kind):
                         "去网页「设置 → 限行规则」点「采纳」后才会生效；"
                         "没确认前我不拿它当答案。" % (city, len(pending), sources))
         return ("还没收录「%s」的限行规则。我可以现在去查官方公告："
-                "用 web_search 搜「%s 限行 官方」，用 web_fetch 打开政府/交警页面，"
-                "找到原文后调用 rule_propose 记成待确认；查不到就照实说没找到，"
-                "不要凭记忆答。") % (city, city)
+                "用 web_search 搜「%s 交警 限行 通告 site:gov.cn」，搜不到再搜"
+                "「%s 公安局 限行措施」，用 web_fetch 打开政府/交警页面，"
+                "找到原文后调用 rule_propose 记成待确认；查不到就照实说没找到。"
+                "不要凭记忆答。") % (city, city, city)
 
     plate_line = "没登记车牌，只能给规则"
     if effective_plate:
