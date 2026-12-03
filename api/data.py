@@ -8,6 +8,8 @@
 import asyncio
 import base64
 import io
+import uuid
+from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -107,7 +109,7 @@ def build(srv):
         except ValueError as exc:
             raise HTTPException(status_code=415, detail=str(exc))
         try:
-            items = await asyncio.to_thread(
+            parsed = await asyncio.to_thread(
                 space.assistant.parse_receipt, [image_url],
             )
         except receipt_mod.ReceiptError as exc:
@@ -117,7 +119,17 @@ def build(srv):
             raise HTTPException(
                 status_code=502, detail="小票没认出来，过一会儿再试一次？",
             )
-        return {"ok": True, "items": items, "count": len(items)}
+        if isinstance(parsed, list):      # 兼容老调用方/测试
+            parsed = {"items": parsed, "store": "", "date": ""}
+        items = parsed.get("items") or []
+        return {
+            "ok": True,
+            "items": items,
+            "count": len(items),
+            "receipt_id": uuid.uuid4().hex,
+            "store": parsed.get("store") or "",
+            "bought_at": parsed.get("date") or datetime.now().date().isoformat(),
+        }
 
 
     @router.get("/api/items/estimate")
@@ -133,6 +145,9 @@ def build(srv):
 
     class ItemCommit(BaseModel):
         items: List[dict] = []
+        receipt_id: str = ""
+        store: str = ""
+        bought_at: str = ""
 
 
     @router.post("/api/items/commit")
@@ -145,7 +160,11 @@ def build(srv):
         rows = _clean_item_rows(payload.items)
         if not rows:
             raise HTTPException(status_code=400, detail="没有能记的东西")
-        result = await asyncio.to_thread(space.assistant.add_items, rows)
+        result = await asyncio.to_thread(
+            space.assistant.add_items, rows,
+            {"receipt_id": payload.receipt_id, "store": payload.store,
+             "bought_at": payload.bought_at},
+        )
         out = {"ok": True}
         out.update(result)
         return out
@@ -533,6 +552,8 @@ def _clean_item_rows(items):
         if left is None or left < -1 or left > 730:
             expiry = ""
         tip = str(item.get("tip") or "").strip()[:120]
+        amount = _clean_money(item.get("amount"))
+        unit_price = _clean_money(item.get("unit_price"))
         plan = life.plan(
             name, spec=spec,
             category=str(item.get("category") or "").strip()[:20],
@@ -545,6 +566,9 @@ def _clean_item_rows(items):
         rows.append({
             "name": name,
             "spec": spec,
+            "quantity": str(item.get("quantity") or "").strip()[:20],
+            "unit_price": unit_price,
+            "amount": amount,
             "kind": plan["kind"],
             "category": plan["category"],
             "storage": plan["storage"][:80],
@@ -553,3 +577,14 @@ def _clean_item_rows(items):
             "action": plan["action"][:120],
         })
     return rows
+
+
+def _clean_money(value):
+    """客户端传来的金额：只收有限的非负数；别的当没填，宁缺勿假。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number > 99999:
+        return None
+    return round(number, 2)

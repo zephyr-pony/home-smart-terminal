@@ -614,9 +614,14 @@ class Assistant:
             raise receipt_mod.ReceiptError("小票没认出来，过一会儿再试一次？")
         return receipt_mod.parse_reply(reply, today=today)
 
-    def add_items(self, rows):
-        """小票预览点过「记上」之后落库：写操作仍走提案，落库后作废热点快照。"""
-        result = self.proposals.add_item_batch(rows, source="receipt")
+    def add_items(self, rows, receipt=None):
+        """小票预览点过「记上」之后落库：写操作仍走提案，落库后作废热点快照。
+
+        `receipt` 带店名/日期/receipt_id 时，同时追加单品价格流水（D108）。
+        """
+        result = self.proposals.add_item_batch(
+            rows, source="receipt", receipt=receipt,
+        )
         if result.get("added") or result.get("updated"):
             self._invalidate_hot_contexts()
         return result

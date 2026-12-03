@@ -1,4 +1,6 @@
-"""物品工具：清单、到期日、删除。"""
+"""物品工具：清单、到期日、删除、历史价格。"""
+
+from datetime import date, timedelta
 
 from .common import _build
 
@@ -62,6 +64,21 @@ def get_items_tools(items, proposals=None):
             execute=lambda: _fmt_items(items.list_all()),
         ),
         _build(
+            name="purchase_search",
+            description=(
+                "查某个东西以前买过多少钱：最近几次、最便宜的一次、平均单价、在哪买的。"
+                "价格只来自小票「记上」时抄下的票面金额；没记过就说没有，不要按市场价猜。"
+                "name 不传就按日期范围汇总所有买东西的钱。days 默认 180 天。"
+                "不同规格的单价不能直接比，回答时带上规格。"
+            ),
+            properties={
+                "name": {"type": "string", "description": "品名关键词，如「鸡蛋」；不传=全部"},
+                "days": {"type": "integer", "description": "往前查几天，默认 180"},
+            },
+            required=[],
+            execute=lambda name="", days=180: _purchase_text(items, name, days),
+        ),
+        _build(
             name="item_delete",
             description=(
                 "删除物品。用户说'删掉酸奶''不要酸奶了'时调用。"
@@ -91,3 +108,62 @@ def _delete_item(items, name):
             name, "、".join(candidates),
         )
     return "没有找到「%s」这个物品，什么都没删。" % name
+
+
+def _purchase_text(items, name="", days=180):
+    """单品价格流水的口语化事实：最近几次、最低、平均；不替模型下结论。"""
+    if not hasattr(items, "purchases"):
+        return "价格流水没启用。"
+    name = str(name or "").strip()
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = 180
+    days = max(1, min(days, 3650))
+    since = (date.today() - timedelta(days=days)).isoformat()
+
+    rows = items.purchases(name=name, since=since, limit=20)
+    summary = items.purchase_summary(name=name, since=since)
+    if not rows or not summary.get("count"):
+        if name:
+            return "没记过「%s」的价格。小票「记上」时才会存价格。" % name
+        return "最近 %d 天没有价格记录。" % days
+
+    label = "「%s」" % name if name else "所有东西"
+    head = "%s最近 %d 天买过 %d 次" % (label, days, summary["count"])
+    if summary.get("total_amount") is not None:
+        head += "，共 %.2f 元" % summary["total_amount"]
+    lines = [head + "："]
+
+    for row in rows:
+        parts = [row["bought_at"] or "日期未知"]
+        if row["store"]:
+            parts.append(row["store"])
+        if row["name"] and not name:
+            parts.append(row["name"])
+        if row["spec"]:
+            parts.append(row["spec"])
+        if row["quantity"]:
+            parts.append("×%s" % row["quantity"])
+        if row["unit_price"] is not None and row["amount"] is not None:
+            parts.append("单价 %.2f，共 %.2f 元" % (row["unit_price"], row["amount"]))
+        elif row["amount"] is not None:
+            parts.append("%.2f 元" % row["amount"])
+        elif row["unit_price"] is not None:
+            parts.append("单价 %.2f 元" % row["unit_price"])
+        lines.append("- " + " · ".join(parts))
+
+    cheapest = summary.get("cheapest") or {}
+    if cheapest.get("unit_price") is not None:
+        when = cheapest.get("bought_at") or "日期未知"
+        where = cheapest.get("store") or "店名没记"
+        spec = cheapest.get("spec") or ""
+        lines.append("最便宜的一次：%.2f 元/单位（%s · %s%s）" % (
+            cheapest["unit_price"], when, where,
+            " · " + spec if spec else "",
+        ))
+    if summary.get("avg_unit_price") is not None:
+        lines.append("平均单价：%.2f 元" % summary["avg_unit_price"])
+    if not name:
+        lines.append("（没给品名时按所有记录汇总；比价请指定东西，规格不同不能直接比。）")
+    return "\n".join(lines)

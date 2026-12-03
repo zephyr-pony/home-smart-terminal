@@ -6,6 +6,9 @@
 2026-12-02 起多记几列（规格 / 品类 / 储存方式 / 可放到起 / 处理动作），
 给「食材表」用：小票解析出来的东西要能显示成一张有期限的表，而不是只剩
 「名称 + 到期日」。老库靠 `domain/migrate.py` 补列，老数据不受影响。
+
+2026-12-03 起多一张 `purchases` 表（D108）：物品表是「现在家里有什么」，
+同名再买会覆盖；单品价格要能回答「上次/最便宜/平均」，所以单独追加流水。
 """
 import sqlite3
 import os
@@ -50,7 +53,40 @@ def _step_item_kind(conn):
     add_column(conn, "items", "kind", "TEXT")
 
 
-MIGRATIONS = [_step_food_columns, _step_item_kind]
+def _step_purchases(conn):
+    """第 3 步：单品价格流水（D108）。
+
+    物品表是「现在家里有什么」，同名再买会覆盖；价格要能回答「上次/最便宜/平均」，
+    所以每次「记上」都往这里追加一行，不覆盖。receipt_id 防连点两次重复记账。
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS purchases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            receipt_id TEXT DEFAULT '',
+            bought_at TEXT NOT NULL,
+            store TEXT DEFAULT '',
+            name TEXT NOT NULL,
+            spec TEXT DEFAULT '',
+            quantity TEXT DEFAULT '',
+            unit_price REAL,
+            amount REAL,
+            source TEXT DEFAULT 'receipt',
+            created_at TEXT
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_purchases_name ON purchases(name, bought_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(bought_at)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_receipt "
+        "ON purchases(receipt_id, name) WHERE receipt_id <> ''"
+    )
+
+
+MIGRATIONS = [_step_food_columns, _step_item_kind, _step_purchases]
 
 
 class Items:
@@ -455,6 +491,93 @@ class Items:
             "created_at": row[4],
         }
 
+    # ---------- 单品价格流水（D108）----------
+
+    def record_purchases(self, rows, receipt_id="", bought_at=None,
+                         store="", source="receipt"):
+        """一次「记上」按行写价格流水；没有金额的行跳过。
+
+        `receipt_id` 用来防手滑连点两次：同一张小票的同一个品名只记一条。
+        """
+        day = str(bought_at or date.today().isoformat())[:10]
+        try:
+            date.fromisoformat(day)
+        except (TypeError, ValueError):
+            day = date.today().isoformat()
+        store = str(store or "").strip()[:30]
+        receipt_id = str(receipt_id or "").strip()[:40]
+        now = datetime.now().isoformat()
+        saved = 0
+        with self._lock:
+            for row in rows or []:
+                name = str(row.get("name") or "").strip()
+                amount = _num(row.get("amount"))
+                unit_price = _num(row.get("unit_price"))
+                if not name or (amount is None and unit_price is None):
+                    continue
+                try:
+                    self.conn.execute(
+                        "INSERT INTO purchases (receipt_id, bought_at, store, "
+                        "name, spec, quantity, unit_price, amount, source, "
+                        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (receipt_id, day, store, name,
+                         str(row.get("spec") or "").strip()[:20],
+                         str(row.get("quantity") or "").strip()[:20],
+                         unit_price, amount, source, now),
+                    )
+                    saved += 1
+                except sqlite3.IntegrityError:
+                    # 同一张小票同一个品名已经记过（连点两次），跳过
+                    pass
+            self.conn.commit()
+        return saved
+
+    def purchases(self, name="", since="", until="", limit=50):
+        """按品名/日期查价格流水，最近的在前。"""
+        sql = ("SELECT id, receipt_id, bought_at, store, name, spec, quantity, "
+               "unit_price, amount, source FROM purchases")
+        where, params = _purchase_filters(name, since, until)
+        if where:
+            sql += " WHERE " + where
+        sql += " ORDER BY bought_at DESC, id DESC LIMIT ?"
+        params.append(max(1, min(int(limit or 50), 200)))
+        with self._lock:
+            rows = self.conn.execute(sql, params).fetchall()
+        return [_purchase_row(row) for row in rows]
+
+    def purchase_summary(self, name="", since="", until=""):
+        """次数/总金额/单价最小最大平均，以及最近一次、最便宜的一次。"""
+        where, params = _purchase_filters(name, since, until)
+        clause = (" WHERE " + where) if where else ""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*), SUM(amount), MIN(unit_price), "
+                "MAX(unit_price), AVG(unit_price) FROM purchases" + clause,
+                params,
+            ).fetchone()
+            latest = self.conn.execute(
+                "SELECT id, receipt_id, bought_at, store, name, spec, quantity, "
+                "unit_price, amount, source FROM purchases" + clause +
+                " ORDER BY bought_at DESC, id DESC LIMIT 1",
+                params,
+            ).fetchone()
+            cheapest = self.conn.execute(
+                "SELECT id, receipt_id, bought_at, store, name, spec, quantity, "
+                "unit_price, amount, source FROM purchases" + clause +
+                " ORDER BY unit_price IS NULL, unit_price ASC, bought_at DESC "
+                "LIMIT 1",
+                params,
+            ).fetchone()
+        return {
+            "count": row[0] or 0,
+            "total_amount": _round(row[1]),
+            "min_unit_price": _round(row[2]),
+            "max_unit_price": _round(row[3]),
+            "avg_unit_price": _round(row[4]),
+            "latest": _purchase_row(latest),
+            "cheapest": _purchase_row(cheapest),
+        }
+
     def count(self):
         """物品总数。"""
         with self._lock:
@@ -463,3 +586,48 @@ class Items:
     def close(self):
         with self._lock:
             self.conn.close()
+
+
+_PURCHASE_FIELDS = ("id", "receipt_id", "bought_at", "store", "name", "spec",
+                    "quantity", "unit_price", "amount", "source")
+
+
+def _purchase_row(row):
+    if not row:
+        return None
+    return dict(zip(_PURCHASE_FIELDS, row))
+
+
+def _purchase_filters(name, since, until):
+    """按品名包含 + 日期范围拼 WHERE；空的就不加条件。"""
+    where, params = [], []
+    name = str(name or "").strip()
+    if name:
+        escaped = (name.replace("\\", "\\\\")
+                       .replace("%", "\\%").replace("_", "\\_"))
+        where.append("name LIKE ? ESCAPE '\\'")
+        params.append("%" + escaped + "%")
+    since = str(since or "").strip()[:10]
+    if since:
+        where.append("bought_at >= ?")
+        params.append(since)
+    until = str(until or "").strip()[:10]
+    if until:
+        where.append("bought_at <= ?")
+        params.append(until)
+    return " AND ".join(where), params
+
+
+def _num(value):
+    """价格：只接受有限的非负数；非法返回 None（宁缺勿假）。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number > 99999:
+        return None
+    return round(number, 2)
+
+
+def _round(value):
+    return None if value is None else round(float(value), 2)

@@ -156,11 +156,35 @@ def test_clean_name_drops_promo_and_weight():
 def test_receipt_parses_fenced_json_and_cleans_names():
     text = ('```json\n{"items": [{"name": "生菜（促销装）450g", "spec": "450g", '
             '"category": "叶菜", "tip": "包五花肉或切丝炒饭"}]}\n```')
-    rows = receipt.parse_reply(text, today=TODAY)
+    parsed = receipt.parse_reply(text, today=TODAY)
+    rows = parsed["items"]
     assert len(rows) == 1
     assert rows[0]["name"] == "生菜"
     assert rows[0]["spec"] == "450g"
     assert rows[0]["expiry_date"] == "2026-12-05"
+
+
+def test_receipt_parses_store_date_and_prices():
+    text = json.dumps({
+        "store": "盒马鲜生",
+        "date": "2026/12/02",
+        "items": [{"name": "鸡蛋", "spec": "30枚", "quantity": "1",
+                   "unit_price": "￥12.90", "amount": 12.9}],
+    }, ensure_ascii=False)
+    parsed = receipt.parse_reply(text, today=TODAY)
+    assert parsed["store"] == "盒马鲜生"
+    assert parsed["date"] == "2026-12-02"
+    item = parsed["items"][0]
+    assert item["unit_price"] == 12.9
+    assert item["amount"] == 12.9
+
+
+def test_receipt_does_not_invent_prices():
+    text = json.dumps({"items": [{"name": "鸡蛋", "unit_price": "市场价",
+                                  "amount": -1}]}, ensure_ascii=False)
+    item = receipt.parse_reply(text, today=TODAY)["items"][0]
+    assert item["unit_price"] is None
+    assert item["amount"] is None
 
 
 def test_receipt_parses_supplies_too():
@@ -168,7 +192,7 @@ def test_receipt_parses_supplies_too():
         {"name": "牙膏", "spec": "100g", "tip": "早晚各一次"},
         {"name": "垃圾袋", "spec": "100只"},
     ]}, ensure_ascii=False)
-    rows = receipt.parse_reply(text, today=TODAY)
+    rows = receipt.parse_reply(text, today=TODAY)["items"]
     assert {row["name"] for row in rows} == {"牙膏", "垃圾袋"}
     assert all(row["kind"] == "supply" for row in rows)
 
@@ -180,7 +204,7 @@ def test_receipt_drops_noise_and_duplicates():
         {"name": "配送费"},
         {"name": "塑料袋"},
     ]}, ensure_ascii=False)
-    rows = receipt.parse_reply(text, today=TODAY)
+    rows = receipt.parse_reply(text, today=TODAY)["items"]
     assert [row["name"] for row in rows] == ["生菜"]
 
 
@@ -195,7 +219,7 @@ def test_receipt_caps_item_count():
     payload = json.dumps({"items": [
         {"name": "菜%d" % i, "category": "叶菜"} for i in range(60)
     ]}, ensure_ascii=False)
-    assert len(receipt.parse_reply(payload, today=TODAY)) == receipt.MAX_ITEMS
+    assert len(receipt.parse_reply(payload, today=TODAY)["items"]) == receipt.MAX_ITEMS
 
 
 # ---------- 物品库 ----------
@@ -228,7 +252,7 @@ def test_old_database_is_upgraded_in_place(tmp_path):
     assert rows[0]["name"] == "酸奶"
     assert rows[0]["spec"] is None
     assert rows[0]["kind"] is None
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_list_stock_sorts_by_expiry_and_puts_unknown_last():
@@ -364,8 +388,9 @@ def test_item_commit_recomputes_dates_and_actions(monkeypatch):
     seen = {}
 
     class FakeAssistant:
-        def add_items(self, rows):
+        def add_items(self, rows, receipt=None):
             seen["rows"] = rows
+            seen["receipt"] = receipt
             return {"added": rows, "updated": [], "failed": [],
                     "message": "记了 %d 项物品" % len(rows)}
 

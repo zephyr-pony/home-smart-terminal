@@ -141,12 +141,13 @@ class ProposalService:
         )
         return message
 
-    def add_item_batch(self, rows, source="receipt"):
+    def add_item_batch(self, rows, source="receipt", receipt=None):
         """小票解析出来的一批东西（D103）：用户在网页上改完、点过「记上」才走到这里。
 
         - 清单里还有同名的（买了新的一批）→ 更新日期和那几列，不留两行；
         - 没有就新增；
-        - 一批只记一条审计：11 行记 11 条提案，用户看到的其实是一次确认。
+        - 一批只记一条审计：11 行记 11 条提案，用户看到的其实是一次确认；
+        - 带价格的行走 `record_purchases` 追加价格流水（D108），同名不覆盖历史。
 
         不做 `_key` 去重：同一张小票连点两次会走「更新」分支，结果一样，
         但审计里该有两次「记上」的记录，那是用户真的点了两次。
@@ -185,6 +186,20 @@ class ProposalService:
             except ValueError as exc:
                 failed.append("%s（%s）" % (name, exc))
 
+        purchases = 0
+        if receipt and hasattr(self.items, "record_purchases"):
+            ok_names = {item.get("name") for item in (added + updated)}
+            price_rows = [row for row in rows
+                          if str(row.get("name") or "").strip() in ok_names]
+            if price_rows:
+                purchases = self.items.record_purchases(
+                    price_rows,
+                    receipt_id=receipt.get("receipt_id", ""),
+                    bought_at=receipt.get("bought_at", ""),
+                    store=receipt.get("store", ""),
+                    source=source,
+                )
+
         count = len(added) + len(updated)
         if count:
             message = "记了 %d 项物品" % count
@@ -194,15 +209,18 @@ class ProposalService:
             message = "一项都没记上"
         if failed:
             message += "，%d 项没记成：%s" % (len(failed), "、".join(failed))
+        if purchases:
+            message += "，%d 条价格流水" % purchases
         payload = {
             "count": count,
+            "purchases": purchases,
             "names": [row.get("name") for row in added + updated],
             "failed": failed,
             "source": source,
         }
         self._record("food_add", payload, "committed" if count else "rejected", message)
         return {"added": added, "updated": updated, "failed": failed,
-                "message": message}
+                "purchases": purchases, "message": message}
 
     def add_task(self, title, due_at=None, type="custom", recur="", mode="timely"):
         if self.tasks is None:

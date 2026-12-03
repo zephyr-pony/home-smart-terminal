@@ -1074,7 +1074,12 @@ html, body {
 <div id="stock-modal" class="modal hidden">
   <div class="modal-card">
     <h3 class="view-title"><span id="stock-modal-title">这张小票我认出了</span> <span id="stock-modal-count"></span></h3>
-    <div class="muted stat-detail">「期限」是按品类和规格估的，不是包装上的保质期；打折临期的自己改日期，不想要的删掉。</div>
+    <div class="muted stat-detail">「期限」是按品类和规格估的，不是包装上的保质期；打折临期的自己改日期，不想要的删掉。
+      价格只抄票面，空着就不记价格流水。</div>
+    <div class="pick-line">
+      <input id="stock-store" type="text" placeholder="在哪买的（票面店名）">
+      <input id="stock-date" type="date">
+    </div>
     <div id="stock-preview"></div>
     <div class="row-actions">
       <button type="button" id="stock-add-row" class="small-btn">再加一条</button>
@@ -1831,6 +1836,9 @@ html, body {
   // 手动填的日期（打折临期）不会被估算盖掉。
   var stockPicks = [];
   var stockBusy = false;
+  var stockReceipt = { receipt_id: '', store: '', bought_at: '' };
+  var stockStoreEl = document.getElementById('stock-store');
+  var stockDateEl = document.getElementById('stock-date');
 
   function stockErrorText(err) {
     var status = Number(err && err.message);
@@ -1847,6 +1855,9 @@ html, body {
     return {
       name: row.name || '',
       spec: row.spec || '',
+      quantity: row.quantity || '',
+      unit_price: row.unit_price != null ? row.unit_price : '',
+      amount: row.amount != null ? row.amount : '',
       kind: row.kind || '',
       category: row.category || '',
       storage: row.storage || '',
@@ -1866,6 +1877,11 @@ html, body {
         '<input type="text" class="pick-name" data-i="' + index + '" placeholder="名称" value="' + esc(pick.name) + '">' +
         '<input type="text" class="pick-spec" data-i="' + index + '" placeholder="规格" value="' + esc(pick.spec) + '">' +
         '<button type="button" class="pick-del" data-i="' + index + '">删掉</button>' +
+      '</div>' +
+      '<div class="pick-line">' +
+        '<input type="text" class="pick-qty" data-i="' + index + '" placeholder="数量" value="' + esc(pick.quantity) + '">' +
+        '<input type="number" step="0.01" min="0" class="pick-unit" data-i="' + index + '" placeholder="单价（元）" value="' + esc(pick.unit_price) + '">' +
+        '<input type="number" step="0.01" min="0" class="pick-amount" data-i="' + index + '" placeholder="金额（元）" value="' + esc(pick.amount) + '">' +
       '</div>' +
       '<div class="pick-line">' +
         '<input type="date" class="pick-date" data-i="' + index + '" value="' + esc(pick.expiry_date) + '">' +
@@ -1893,11 +1909,19 @@ html, body {
       ? named + ' 项' : '';
   }
 
-  function openStockPreview(rows, title) {
+  function openStockPreview(rows, title, meta) {
+    meta = meta || {};
     stockPicks = (rows || []).map(newPick);
     var manual = !stockPicks.length;
     if (manual) stockPicks = [newPick()];
     stockModal.dataset.manual = manual ? '1' : '';
+    stockReceipt = {
+      receipt_id: meta.receipt_id || '',
+      store: meta.store || '',
+      bought_at: meta.bought_at || todayPlus(0)
+    };
+    if (stockStoreEl) stockStoreEl.value = stockReceipt.store;
+    if (stockDateEl) stockDateEl.value = stockReceipt.bought_at;
     stockModalTitle.textContent = title || '这张小票我认出了';
     renderStockPreview();
     stockModal.classList.remove('hidden');
@@ -1906,6 +1930,9 @@ html, body {
   function closeStockPreview() {
     stockModal.classList.add('hidden');
     stockPicks = [];
+    stockReceipt = { receipt_id: '', store: '', bought_at: '' };
+    if (stockStoreEl) stockStoreEl.value = '';
+    if (stockDateEl) stockDateEl.value = '';
   }
 
   // 改了名字/规格就重新估一次：估不出来就留着原来的日期，不编
@@ -1941,7 +1968,11 @@ html, body {
     apiFetch('/api/items/receipt', { method: 'POST', body: body })
       .then(function(data) {
         if (!data || !data.ok) throw new Error((data && data.detail) || '502');
-        openStockPreview(data.items || []);
+        openStockPreview(data.items || [], '', {
+          receipt_id: data.receipt_id || '',
+          store: data.store || '',
+          bought_at: data.bought_at || ''
+        });
       })
       .catch(function(err) {
         showReminderBanner({ text: '小票没认出来：' + stockErrorText(err) }, true);
@@ -1954,6 +1985,11 @@ html, body {
       });
   }
 
+  function pickMoney(value) {
+    var number = parseFloat(value);
+    return isFinite(number) && number >= 0 ? number : null;
+  }
+
   function commitStock() {
     var rows = stockPicks.filter(function(pick) {
       return String(pick.name || '').trim();
@@ -1961,7 +1997,10 @@ html, body {
       return {
         name: pick.name, spec: pick.spec, category: pick.category,
         storage: pick.storage, keep_from: pick.keep_from,
-        expiry_date: pick.expiry_date || '', tip: pick.tip
+        expiry_date: pick.expiry_date || '', tip: pick.tip,
+        quantity: pick.quantity || '',
+        unit_price: pickMoney(pick.unit_price),
+        amount: pickMoney(pick.amount)
       };
     });
     if (!rows.length) { closeStockPreview(); return; }
@@ -1970,7 +2009,12 @@ html, body {
     apiFetch('/api/items/commit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: rows })
+      body: JSON.stringify({
+        items: rows,
+        receipt_id: stockReceipt.receipt_id,
+        store: (stockStoreEl && stockStoreEl.value || '').trim(),
+        bought_at: (stockDateEl && stockDateEl.value || '')
+      })
     }).then(function(data) {
       closeStockPreview();
       showReminderBanner({ text: (data && data.message) || '记好了' });
@@ -3966,6 +4010,12 @@ html, body {
     } else if (input.classList.contains('pick-tip')) {
       pick.tip = input.value;
       pick.tipEdited = true;   // 用户自己写过，估算别再盖掉
+    } else if (input.classList.contains('pick-qty')) {
+      pick.quantity = input.value;
+    } else if (input.classList.contains('pick-unit')) {
+      pick.unit_price = input.value;
+    } else if (input.classList.contains('pick-amount')) {
+      pick.amount = input.value;
     }
   });
 
