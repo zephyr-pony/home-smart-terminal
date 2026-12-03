@@ -129,6 +129,19 @@ def test_html_text_is_parsed_without_ocr():
     assert "开始键" in parsed["pages"][0]["text"]
 
 
+def test_html_images_work_without_base_url():
+    """网页上传的 HTML 没有来源地址，但图是绝对 URL 时仍要能取（小米手册）。"""
+    absolute = '<img src="https://cdn.example.com/manual/p1.png">'
+    assert doctext._html_images(absolute, "") == [
+        "https://cdn.example.com/manual/p1.png"
+    ]
+    relative = '<img src="images/p1.png">'
+    assert doctext._html_images(relative, "") == []
+    assert doctext._html_images(relative, "https://cdn.example.com/manual/") == [
+        "https://cdn.example.com/manual/images/p1.png"
+    ]
+
+
 def test_scanned_pdf_without_ocr_reports_clearly(monkeypatch):
     """没有文字层又没装 OCR：要报「没装 OCR」，不能当空文档收进去。"""
     monkeypatch.setattr(doctext, "ocr_available", lambda: False)
@@ -161,6 +174,20 @@ def test_ocr_falls_back_to_tesseract(monkeypatch):
     from PIL import Image
 
     monkeypatch.setattr(doctext, "_rapid_ocr", lambda: None)
+    monkeypatch.setattr(doctext, "_ocr_tesseract", lambda image: "开始键")
+    assert doctext._ocr_image(Image.new("RGB", (8, 8))) == "开始键"
+
+
+def test_ocr_falls_back_when_rapidocr_breaks(monkeypatch):
+    """引擎初始化成功但推理报错时，也要落到 tesseract，而不是整份文档失败。"""
+    from PIL import Image
+
+    def boom(engine, image):
+        raise RuntimeError("模型坏了")
+
+    monkeypatch.setattr(doctext, "_rapid_ocr", lambda: object())
+    monkeypatch.setattr(doctext, "_ocr_rapid", boom)
+    monkeypatch.setattr(doctext.shutil, "which", lambda name: "/usr/bin/tesseract")
     monkeypatch.setattr(doctext, "_ocr_tesseract", lambda image: "开始键")
     assert doctext._ocr_image(Image.new("RGB", (8, 8))) == "开始键"
 

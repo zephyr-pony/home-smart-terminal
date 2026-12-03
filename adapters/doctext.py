@@ -208,15 +208,15 @@ def _html_title(raw):
 
 
 def _html_images(raw, base_url):
-    if not base_url:
-        return []
+    # 网页上传的 HTML 没有来源地址，但官网手册里的图常是绝对 URL（小米就是），
+    # 只要 src 本身是公网地址就照样能取；只有相对路径才依赖 base_url。
     sources = re.findall(r"<img[^>]+src=[\"']([^\"']+)[\"']", raw, flags=re.I)
     urls = []
     for src in sources:
         src = src.strip()
         if not src or src.startswith("data:"):
             continue
-        absolute = urljoin(base_url, src)
+        absolute = urljoin(base_url or "", src)
         if web.is_public_url(absolute):
             urls.append(absolute)
     return urls[:DOC_MAX_PAGES]
