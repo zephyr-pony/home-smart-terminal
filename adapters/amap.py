@@ -69,7 +69,7 @@ class Amap:
             "city": city, "keywords": keywords, "extensions": "all",
         }, BUS_TTL)
         lines = []
-        for item in (data.get("buslines") or [])[:5]:
+        for item in (data.get("buslines") or [])[:8]:
             lines.append({
                 "name": item.get("name") or "",
                 "start": item.get("start_stop") or "",
@@ -80,7 +80,10 @@ class Amap:
                 "stops": len(item.get("busstops") or []),
                 "type": item.get("type") or "公交",
             })
-        return {"city": city, "keywords": keywords, "lines": lines}
+        # 高德的线路搜索是模糊的：查「1路」会带出「200路」「分水1路」。
+        # 有精确同名（含两个方向）就只留它们，别让模型念错线路的时刻。
+        exact = [line for line in lines if _line_key(line["name"]) == _line_key(keywords)]
+        return {"city": city, "keywords": keywords, "lines": exact or lines[:5]}
 
     def bus_stops(self, keywords, city=""):
         """按站名查：经过这个站的线路。"""
@@ -198,6 +201,11 @@ def _hhmm(value):
     if len(text) == 4 and text.isdigit():
         return "%s:%s" % (text[:2], text[2:])
     return text
+
+
+def _line_key(name):
+    """线路名归一：去掉方向括号和空格，用来判断「1路」是不是同一条。"""
+    return str(name or "").split("(")[0].split("（")[0].replace(" ", "").lower()
 
 
 def _int(value):

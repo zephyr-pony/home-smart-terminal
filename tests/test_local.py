@@ -150,6 +150,23 @@ def test_bus_lines_are_cached(monkeypatch):
     assert first["lines"][0]["first"] == "06:00"
 
 
+def test_bus_lines_prefer_exact_name(monkeypatch):
+    """查「1路」时高德会带出「200路」「分水1路」，只留同名的两条方向。"""
+    class Response:
+        def json(self):
+            return {"status": "1", "buslines": [
+                {"name": "1路(A--B)", "start_stop": "A", "end_stop": "B"},
+                {"name": "1路(B--A)", "start_stop": "B", "end_stop": "A"},
+                {"name": "200路(C--D)", "start_stop": "C", "end_stop": "D"},
+                {"name": "分水1路(E--F)", "start_stop": "E", "end_stop": "F"},
+            ]}
+
+    monkeypatch.setattr("adapters.amap.requests.get",
+                        lambda *args, **kwargs: Response())
+    data = Amap("key", city="杭州").bus_lines("1路")
+    assert [line["name"] for line in data["lines"]] == ["1路(A--B)", "1路(B--A)"]
+
+
 def test_amap_error_status(monkeypatch):
     class Response:
         def json(self):
