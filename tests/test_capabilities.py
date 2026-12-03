@@ -104,6 +104,64 @@ def test_search_parses_results(monkeypatch):
     assert "1. excel-mcp-server" in text
 
 
+def test_baidu_parses_h3_results(monkeypatch):
+    html = (
+        '<h3 class="t"><a href="http://www.baidu.com/link?url=abc">'
+        '上海限行通告</a></h3><div class="c-abstract">市公安局发布</div>'
+        '<h3 class="t"><a href="javascript:void(0)">访问 gov.cn</a></h3>'
+        + " " * 10000  # 百度结果页至少十几万字，太短会被当成验证页
+    )
+    monkeypatch.setattr(
+        web.requests, "get", lambda *a, **kw: FakeResponse(html),
+    )
+
+    results = web._search_baidu("上海 限行", 5)
+
+    assert len(results) == 1
+    assert results[0]["title"] == "上海限行通告"
+    assert results[0]["url"].startswith("http://www.baidu.com/link")
+    assert results[0]["snippet"] == "市公安局发布"
+
+
+def test_baidu_challenge_is_reported(monkeypatch):
+    monkeypatch.setattr(
+        web.requests, "get",
+        lambda *a, **kw: FakeResponse("<html>百度安全验证</html>"),
+    )
+    with pytest.raises(web.WebError):
+        web._search_baidu("上海 限行", 5)
+
+
+def test_google_search_skipped_without_keys(monkeypatch):
+    import config
+    monkeypatch.setattr(config, "GOOGLE_SEARCH_KEY", "")
+    monkeypatch.setattr(config, "GOOGLE_SEARCH_CX", "")
+
+    assert web._search_google("上海 限行", 5) == []
+
+
+def test_google_search_reads_cse_items(monkeypatch):
+    import config
+    monkeypatch.setattr(config, "GOOGLE_SEARCH_KEY", "key")
+    monkeypatch.setattr(config, "GOOGLE_SEARCH_CX", "cx")
+
+    class JsonResponse(FakeResponse):
+        def json(self):
+            return {"items": [{
+                "title": "上海限行通告",
+                "link": "https://gaj.sh.gov.cn/a.html",
+                "snippet": "市公安局发布",
+            }]}
+
+    monkeypatch.setattr(web.requests, "get", lambda *a, **kw: JsonResponse())
+    rows = web._search_google("上海 限行", 5)
+    assert rows == [{
+        "title": "上海限行通告",
+        "url": "https://gaj.sh.gov.cn/a.html",
+        "snippet": "市公安局发布",
+    }]
+
+
 def test_search_failure_raises(monkeypatch):
     monkeypatch.setattr(
         web.requests, "get",

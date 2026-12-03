@@ -4,7 +4,7 @@
 免得模型把「预计耗时」说成「下一班还有几分钟」。
 """
 
-from agent import restrictions
+from agent import restrictions, rule_sources
 
 from .common import _build
 
@@ -64,10 +64,12 @@ def get_local_tools(amap, vehicles=None, rules=None):
                 "（现在只有杭州样例）；没收录的城市要如实说「还没收录」，"
                 "**不要拿杭州/别的城市规则去套**。政策会变，答案要带「以官方公告为准」。"
                 "**只要用户问限行/限号/尾号，就必须先调用本工具**，哪怕你觉得知道这个城市；"
-                "工具说没收录时，不要直接答不知道：先用 web_search 搜"
-                "「<城市> 交警 限行 通告 site:gov.cn」，搜不到再搜「<城市> 公安局 限行措施」，"
-                "用 web_fetch 打开政府/交警页面；找到原文后调用 rule_propose 记成待确认"
-                "（用户确认后才生效）；查不到就照实说没找到官方公告。"
+                "工具说没收录时，不要直接答不知道：先看工具返回的「官方入口」，"
+                "用 web_fetch 打开找「限行 / 通告」栏目；入口里没有，再用 web_search 搜"
+                "「site:<入口域名> 限行 通告」，仍没有再搜「<城市> 交警 限行 通告」"
+                "（必应搜不到会自动换百度；配了 Google 搜索也会兜底）。"
+                "找到原文后调用 rule_propose 记成待确认（网页采纳后才生效）；"
+                "查不到就照实说没找到官方公告。"
                 "用户没说哪辆车时先用 vehicle_list 看默认车。"
             ),
             properties={
@@ -257,11 +259,18 @@ def _restriction(amap, vehicles, rules, city, plate, plate_kind):
                 return ("「%s」已经查到 %d 条规则，但还没确认（来源：%s）。"
                         "去网页「设置 → 限行规则」点「采纳」后才会生效；"
                         "没确认前我不拿它当答案。" % (city, len(pending), sources))
-        return ("还没收录「%s」的限行规则。我可以现在去查官方公告："
-                "用 web_search 搜「%s 交警 限行 通告 site:gov.cn」，搜不到再搜"
-                "「%s 公安局 限行措施」，用 web_fetch 打开政府/交警页面，"
-                "找到原文后调用 rule_propose 记成待确认；查不到就照实说没找到。"
-                "不要凭记忆答。") % (city, city, city)
+        lines = ["还没收录「%s」的限行规则。" % city]
+        note = rule_sources.official_note(city)
+        if note:
+            lines.append(note)
+        lines.append(
+            "查证顺序：官方入口 → web_search（必应，搜不到自动换百度）→ Google"
+            "（配了才用）。再搜「%s 交警 限行 通告」「%s 公安局 限行措施」，"
+            "用 web_fetch 打开政府/交警页面；找到原文后调 rule_propose 记成待确认。"
+            "都找不到就照实说没找到，不要凭记忆答。"
+            % (city, city)
+        )
+        return "\n".join(lines)
 
     plate_line = "没登记车牌，只能给规则"
     if effective_plate:

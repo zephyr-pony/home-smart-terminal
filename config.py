@@ -78,6 +78,10 @@ LLM_CHAT_TEMPLATE_KWARGS = _get("LLM_CHAT_TEMPLATE_KWARGS", "")
 LLM_PROXY = _get("LLM_PROXY", "")
 # 上网搜索/抓页面走哪个代理；留空 = 直连（默认不借 LLM_PROXY）。
 WEB_PROXY = _get("WEB_PROXY", "")
+# 可选：Google 可编程搜索（Custom Search JSON API）。网页版只回 JS 壳，
+# 抓不到结果；两个都填了才在必应之后试 Google，留空就跳过。
+GOOGLE_SEARCH_KEY = _get("GOOGLE_SEARCH_KEY", "")
+GOOGLE_SEARCH_CX = _get("GOOGLE_SEARCH_CX", "")
 
 # 看一眼之后，画面描述在会话里保留多久（秒）。只在内存里，不进记忆库：
 # 用户拍完接着问「那是什么牌子」要能接上，但三天后还拿旧画面回答就是错的。

@@ -202,6 +202,94 @@ def _search_bing(query, n):
     return results
 
 
+def _search_baidu(query, n):
+    """百度：中文地方公告比必应全（必应常把 site: 和长查询吞掉）。
+
+    结果是 baidu.com/link 跳转地址，web_fetch 会跟到原站；标题够选哪条，
+    摘要拿不到就留空，不拿推广位凑数。
+    """
+    url = "https://www.baidu.com/s?wd=" + quote(query) + "&ie=utf-8&rn=%d" % n
+    try:
+        response = requests.get(
+            url, headers=_HEADERS, timeout=TIMEOUT_SECONDS, proxies=_proxies()
+        )
+    except requests.RequestException as exc:
+        raise WebError("搜索失败：%s" % str(exc)[:160])
+    if response.status_code >= 400:
+        raise WebError("搜索服务返回 %d" % response.status_code)
+    # 百度被限流时会回一个 2KB 的「安全验证」壳，不是结果页。
+    if len(response.text) < 10000:
+        raise WebError("百度要安全验证")
+
+    results = []
+    seen = set()
+    pattern = re.compile(
+        r'<h3[^>]*class="[^"]*t[^"]*"[^>]*>(.*?)</h3>', re.S
+    )
+    for match in pattern.finditer(response.text):
+        title_html = match.group(1)
+        href = re.search(r'href="([^"]+)"', title_html)
+        if not href or href.group(1).startswith("javascript:"):
+            continue
+        title = _strip_html(title_html)
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        snippet_match = re.search(
+            r'class="[^"]*c-abstract[^"]*"[^>]*>(.*?)</div>',
+            response.text[match.end():match.end() + 2000], re.S,
+        )
+        results.append({
+            "title": title,
+            "url": href.group(1),
+            "snippet": _strip_html(snippet_match.group(1)) if snippet_match else "",
+        })
+        if len(results) >= n:
+            break
+    return results
+
+
+def _search_google(query, n):
+    """Google 可编程搜索（Custom Search JSON API）。
+
+    Google 的网页版现在只回 JS 壳，服务器上抓不到结果；要接 Google 只能走
+    官方 API。没配 key/cx 就返回空，由上层继续换引擎，不拖慢普通搜索。
+    """
+    try:
+        from config import GOOGLE_SEARCH_CX, GOOGLE_SEARCH_KEY
+    except ImportError:
+        return []
+    key = str(GOOGLE_SEARCH_KEY or "").strip()
+    cx = str(GOOGLE_SEARCH_CX or "").strip()
+    if not key or not cx:
+        return []
+
+    try:
+        response = requests.get(
+            "https://www.googleapis.com/customsearch/v1",
+            params={"key": key, "cx": cx, "q": query, "num": n, "hl": "zh-CN"},
+            headers=_HEADERS, timeout=min(TIMEOUT_SECONDS, 10), proxies=_proxies(),
+        )
+    except requests.RequestException as exc:
+        raise WebError("搜索失败：%s" % str(exc)[:160])
+    if response.status_code >= 400:
+        raise WebError("搜索服务返回 %d" % response.status_code)
+    try:
+        data = response.json()
+    except ValueError:
+        raise WebError("Google 搜索结果不是 JSON")
+
+    return [
+        {
+            "title": str(item.get("title") or ""),
+            "url": str(item.get("link") or ""),
+            "snippet": str(item.get("snippet") or ""),
+        }
+        for item in (data.get("items") or [])[:n]
+        if item.get("link")
+    ]
+
+
 def _search_ddg(query, n):
     """DuckDuckGo 的免密钥 HTML 版；被限流时返回空，由上层换引擎。"""
     url = "https://html.duckduckgo.com/html/?q=" + quote(query)
@@ -237,8 +325,9 @@ def _search_ddg(query, n):
 def search(query, n=5):
     """搜网页，返回 [{title, url, snippet}]。
 
-    先必应（国内可直连），拿不到结果再试 DuckDuckGo；两个都空就如实报错，
-    不要编一个「网上说……」出来。
+    先必应（国内可直连）；配了 Google CSE 就再试 Google；然后百度（中文
+    地方公告更全）；最后 DuckDuckGo。都拿不到就如实报错，不要编一个
+    「网上说……」出来。
     """
     query = str(query or "").strip()
     if not query:
@@ -251,7 +340,7 @@ def search(query, n=5):
 
     results = []
     last_error = None
-    for engine in (_search_bing, _search_ddg):
+    for engine in (_search_bing, _search_google, _search_baidu, _search_ddg):
         try:
             results = engine(query, n)
         except WebError as exc:

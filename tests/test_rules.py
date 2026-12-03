@@ -6,13 +6,29 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
+from agent import rule_sources
 from agent.restrictions import RestrictionService
 from domain.store import AgentStore
+from tools.local import _restriction
 from tools.rules import get_rule_tools
 
 
 def service():
     return RestrictionService(AgentStore(":memory:"))
+
+
+def test_official_entries_normalize_city_suffix():
+    assert rule_sources.entries_for("上海市") == rule_sources.entries_for("上海")
+    assert rule_sources.entries_for("上海市")[0][1] == "https://gaj.sh.gov.cn/"
+    assert rule_sources.entries_for("不存在的城市") == []
+
+
+def test_missing_rule_message_points_to_official_entry():
+    text = _restriction(None, None, None, "上海", "", "")
+    assert "还没收录" in text
+    assert "官方入口" in text
+    assert "gaj.sh.gov.cn" in text
+    assert "rule_propose" in text
 
 
 def test_seed_hangzhou_is_active():

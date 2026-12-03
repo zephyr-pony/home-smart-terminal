@@ -405,6 +405,8 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `LLM_PRICE_OUTPUT` | `0` | 输出单价（元 / 百万 token），同上 |
 | `LLM_PROXY` | 空 | 访问网关的备用代理（如 `http://127.0.0.1:10808`）。**先直连，连不上才走它**；直连失败后 5 分钟内优先代理，之后自动再试直连 |
 | `WEB_PROXY` | 空 | 搜索/抓页面用哪个代理；留空直连（不借用 `LLM_PROXY`） |
+| `GOOGLE_SEARCH_KEY` | 空 | 可选：Google Custom Search JSON API 的 key；和 `GOOGLE_SEARCH_CX` 都填了才在必应之后兜底 |
+| `GOOGLE_SEARCH_CX` | 空 | 可选：Google 可编程搜索的搜索引擎 ID（cx） |
 | `VISION_CONTEXT_SECONDS` | `180` | 拍照后「刚才看到什么」在会话里保留多久；只在内存，不进记忆库 |
 | `LLM_CHAT_TEMPLATE_KWARGS` | 空 | 本地 llama.cpp/vLLM 关思考用，JSON，如 `{"enable_thinking": false}` |
 | `TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | 语音角色（女声）；男声用 `zh-CN-YunxiNeural` |

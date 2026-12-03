@@ -700,6 +700,17 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 - **规则自我补全（D109）**：规则存 `agent.db` 的 `restriction_rules`（proposed/active/
   superseded/rejected + 来源 URL/标题/原文摘录/核对时间）；没收录时记 `rule_gaps`，
   模型用 `web_search`/`web_fetch` 找政府/交警公告，再调 `rule_propose`。
+- **先给官方入口，再搜索**（2026-12-03）：`agent/rule_sources.py` 维护核实过的
+  政府/公安交管站点（北京、上海、南京、武汉、天津、重庆、杭州、西安、苏州）。
+  `traffic_restriction` 没收录时把入口和域名一起返回，模型先 `web_fetch` 入口找
+  「限行 / 通告」，再用 `site:<域名>` 搜，最后才普通搜索。只收政府站点，不收
+  媒体/百科/本地宝——那些常抄错日期。入口清单只是起点，规则仍要原文核对 + 用户确认。
+- **搜索引擎顺序**（2026-12-03 实测）：必应 → Google（配了 `GOOGLE_SEARCH_KEY` /
+  `GOOGLE_SEARCH_CX` 才启用 CSE）→ 百度（中文公告多，但会弹安全验证，见下）→ DDG。
+  Google 网页版只回 JS 壳，**不能抓**，要接 Google 只能走 Custom Search JSON API。
+  必应中国站会吞 `site:` 和长查询（`site:github.com excel` 都返回微软官网），
+  所以别把命中率全押在它身上；百度被限流时回 2KB 验证页，`_search_baidu` 直接报
+  「要安全验证」，由上层换引擎，不当成「没结果」。
 - `rule_propose` 会**重新抓来源页面核对 quote 是原文子串**（对不上直接拒），提议只进
   `proposed`；网页「设置 → 限行规则」点采纳才 active，确认前不参与计算。非 `.gov.cn`
   标「非政府域名，请核对」；采纳新规则会把同城同号牌旧规则标 `superseded`、清掉缺口。
