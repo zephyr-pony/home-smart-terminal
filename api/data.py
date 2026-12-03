@@ -411,6 +411,67 @@ def build(srv):
             raise HTTPException(status_code=404, detail="任务不存在或已结束")
         return {"ok": True, "task": task}
 
+    class VehicleIn(BaseModel):
+        plate: str
+        name: Optional[str] = ""
+        city: Optional[str] = ""
+        plate_kind: Optional[str] = "local"
+        cartype: Optional[int] = 0
+        is_default: Optional[bool] = False
+
+    @router.get("/api/vehicles")
+    async def api_vehicles(space: srv.Space = Depends(srv.current_space),
+                           _auth=Depends(srv.require_api_token)):
+        """登记的车（D107）：限行/算路按这里的车牌查。"""
+        service = getattr(space.assistant, "vehicles", None)
+        if service is None:
+            return {"ok": True, "vehicles": []}
+        rows = await asyncio.to_thread(service.list)
+        return {"ok": True, "vehicles": rows}
+
+    @router.post("/api/vehicles")
+    async def api_vehicle_add(req: VehicleIn,
+                              space: srv.Space = Depends(srv.current_space),
+                              _auth=Depends(srv.require_api_token)):
+        service = getattr(space.assistant, "vehicles", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="车辆登记没启用")
+        try:
+            row = await asyncio.to_thread(
+                service.add, req.plate, name=req.name or "", city=req.city or "",
+                plate_kind=req.plate_kind or "local",
+                cartype=req.cartype or 0, is_default=bool(req.is_default),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, "vehicle": row}
+
+    @router.post("/api/vehicles/{vehicle_id}/default")
+    async def api_vehicle_default(vehicle_id: int,
+                                  space: srv.Space = Depends(srv.current_space),
+                                  _auth=Depends(srv.require_api_token)):
+        service = getattr(space.assistant, "vehicles", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="车辆登记没启用")
+        row = await asyncio.to_thread(service.set_default, vehicle_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="车辆不存在")
+        return {"ok": True, "vehicle": row}
+
+    @router.delete("/api/vehicles/{vehicle_id}")
+    async def api_vehicle_delete(vehicle_id: int, confirm: bool = False,
+                                 space: srv.Space = Depends(srv.current_space),
+                                 _auth=Depends(srv.require_api_token)):
+        if not confirm:
+            raise HTTPException(status_code=400, detail="删除车辆要带 confirm=true")
+        service = getattr(space.assistant, "vehicles", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="车辆登记没启用")
+        row = await asyncio.to_thread(service.delete, vehicle_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="车辆不存在")
+        return {"ok": True, "vehicle": row}
+
     return router
 
 

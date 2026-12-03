@@ -940,6 +940,34 @@ html, body {
           </div>
         </div>
 
+        <div class="section-title">车辆</div>
+        <div class="card">
+          <div id="vehicles-status" class="muted">正在检查…</div>
+          <div id="vehicles-list"></div>
+          <div class="docs-upload">
+            <input id="vehicle-name" type="text" placeholder="名称（如 我的车）">
+            <input id="vehicle-plate" type="text" placeholder="车牌（如 浙A12345）">
+            <input id="vehicle-city" type="text" placeholder="城市（如 杭州）">
+            <select id="vehicle-kind">
+              <option value="local">本地号牌</option>
+              <option value="regional">区域号牌</option>
+              <option value="foreign">外地号牌</option>
+            </select>
+            <select id="vehicle-cartype">
+              <option value="0">普通汽车</option>
+              <option value="1">纯电动</option>
+              <option value="2">插电混动</option>
+            </select>
+            <label class="muted"><input id="vehicle-default" type="checkbox"> 默认车</label>
+            <button id="vehicle-add" class="small-btn" type="button">添加</button>
+          </div>
+          <div class="muted">车牌只存在家里这台服务器上；限行/算路按默认车或指定车牌查。
+            限行规则现在只收了杭州样例，别的城市会如实说没收录。</div>
+          <div class="row-actions">
+            <button id="vehicles-refresh" class="small-btn" type="button">刷新</button>
+          </div>
+        </div>
+
         <div class="section-title">知识库（文档）</div>
         <div class="card">
           <div id="docs-status" class="muted">正在检查…</div>
@@ -1100,6 +1128,16 @@ html, body {
   var docsModel = document.getElementById('docs-model');
   var docsFile = document.getElementById('docs-file');
   var docsRefresh = document.getElementById('docs-refresh');
+  var vehiclesStatus = document.getElementById('vehicles-status');
+  var vehiclesList = document.getElementById('vehicles-list');
+  var vehicleName = document.getElementById('vehicle-name');
+  var vehiclePlate = document.getElementById('vehicle-plate');
+  var vehicleCity = document.getElementById('vehicle-city');
+  var vehicleKind = document.getElementById('vehicle-kind');
+  var vehicleCartype = document.getElementById('vehicle-cartype');
+  var vehicleDefault = document.getElementById('vehicle-default');
+  var vehicleAdd = document.getElementById('vehicle-add');
+  var vehiclesRefresh = document.getElementById('vehicles-refresh');
   var thinkingSummary = document.getElementById('thinking-summary');
   var thinkingList = document.getElementById('thinking-list');
   var usageSummary = document.getElementById('usage-summary');
@@ -1456,7 +1494,7 @@ html, body {
     if (name === 'board') loadBoard(false);
     if (name === 'overview') loadOverview();
     if (name === 'data') loadData(currentDataKind);
-    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); }
+    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); loadVehicles(); }
   }
 
   // ================= 看板（D82） =================
@@ -2698,6 +2736,83 @@ html, body {
     });
   }
 
+  // ---- 车辆（D107）：网页登记，限行/算路按车牌查 ----
+  var VEHICLE_KINDS = { local: '本地号牌', regional: '区域号牌', foreign: '外地号牌' };
+
+  function loadVehicles() {
+    if (!vehiclesStatus) return;
+    apiFetch('/api/vehicles').then(function(d) {
+      var rows = d.vehicles || [];
+      var def = rows.filter(function(v) { return v.is_default; })[0] || rows[0];
+      vehiclesStatus.textContent = rows.length
+        ? ('登记了 ' + rows.length + ' 辆车。默认车：' + (def ? def.plate : '—') + '。')
+        : '还没登记车辆。加一辆，限行和算路就能按车牌查。';
+      if (!vehiclesList) return;
+      vehiclesList.innerHTML = rows.map(function(v) {
+        var meta = [];
+        if (v.city) meta.push(v.city);
+        meta.push(VEHICLE_KINDS[v.plate_kind] || v.plate_kind);
+        if (v.is_default) meta.push('默认');
+        var action = v.is_default ? '' :
+          '<button class="small-btn" data-vehicle-default="' + esc(v.id) + '" type="button">设为默认</button> ';
+        return '<div class="db-line">' + esc(v.name || v.plate) +
+          ' <span class="muted">' + esc(v.plate) + ' · ' + esc(meta.join(' · ')) + '</span> ' +
+          action +
+          '<button class="small-btn danger" data-vehicle="' + esc(v.id) + '" type="button">删除</button></div>';
+      }).join('');
+    }).catch(function(err) {
+      vehiclesStatus.textContent = '读取失败：' + requestErrorText(err);
+    });
+  }
+
+  function addVehicle() {
+    var plate = (vehiclePlate && vehiclePlate.value || '').trim();
+    if (!plate) { vehiclesStatus.textContent = '车牌不能空。'; return; }
+    var payload = {
+      plate: plate,
+      name: (vehicleName && vehicleName.value || '').trim(),
+      city: (vehicleCity && vehicleCity.value || '').trim(),
+      plate_kind: (vehicleKind && vehicleKind.value) || 'local',
+      cartype: parseInt((vehicleCartype && vehicleCartype.value) || '0', 10) || 0,
+      is_default: !!(vehicleDefault && vehicleDefault.checked)
+    };
+    apiFetch('/api/vehicles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function(d) {
+      var v = d.vehicle || {};
+      vehiclesStatus.textContent = '记好了：' + (v.plate || plate) + '。';
+      [vehicleName, vehiclePlate, vehicleCity].forEach(function(el) {
+        if (el) el.value = '';
+      });
+      if (vehicleDefault) vehicleDefault.checked = false;
+      loadVehicles();
+    }).catch(function(err) {
+      vehiclesStatus.textContent = '没记上：' +
+        (err && err.detail ? err.detail : requestErrorText(err));
+    });
+  }
+
+  function deleteVehicle(id) {
+    if (!confirm('删掉这辆车？')) return;
+    apiFetch('/api/vehicles/' + encodeURIComponent(id) + '?confirm=true',
+             { method: 'DELETE' })
+      .then(loadVehicles)
+      .catch(function(err) {
+        vehiclesStatus.textContent = '删除失败：' + requestErrorText(err);
+      });
+  }
+
+  function setDefaultVehicle(id) {
+    apiFetch('/api/vehicles/' + encodeURIComponent(id) + '/default',
+             { method: 'POST' })
+      .then(loadVehicles)
+      .catch(function(err) {
+        vehiclesStatus.textContent = '设置失败：' + requestErrorText(err);
+      });
+  }
+
   // ---- 谁的声音（D96 声纹）：只核对和删除，登记在设备上说一句 ----
   // 知识库（D105）：说明书/保修单。上传 → 服务端解析 + 核型号 + 切块索引。
   function loadDocs() {
@@ -3177,6 +3292,17 @@ html, body {
     docsList.addEventListener('click', function(e) {
       var btn = e.target.closest ? e.target.closest('button[data-doc]') : null;
       if (btn) deleteDoc(btn.getAttribute('data-doc'));
+    });
+  }
+  // 车辆：添加 / 删除 / 设默认
+  if (vehicleAdd) vehicleAdd.addEventListener('click', addVehicle);
+  if (vehiclesRefresh) vehiclesRefresh.addEventListener('click', loadVehicles);
+  if (vehiclesList) {
+    vehiclesList.addEventListener('click', function(e) {
+      var del = e.target.closest ? e.target.closest('button[data-vehicle]') : null;
+      if (del) { deleteVehicle(del.getAttribute('data-vehicle')); return; }
+      var def = e.target.closest ? e.target.closest('button[data-vehicle-default]') : null;
+      if (def) setDefaultVehicle(def.getAttribute('data-vehicle-default'));
     });
   }
   if (profileList) {

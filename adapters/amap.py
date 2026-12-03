@@ -152,9 +152,45 @@ class Amap:
             })
         return result
 
+    def driving_restriction(self, origin, destination, plate="", city=""):
+        """带车牌算路：这条路现在会不会被限行（全国，高德算路数据）。
+
+        给的是「这条路线」的结论，不是「今天限几号」的政策。
+        """
+        city = self.city(city)
+        start = self.geocode(origin, city)
+        end = self.geocode(destination, city)
+        result = {
+            "city": city,
+            "origin": start,
+            "destination": end,
+            "plate": str(plate or "").strip().upper(),
+            "paths": [],
+        }
+        if not start["matches"] or not end["matches"]:
+            return result
+        params = {
+            "origin": start["matches"][0]["location"],
+            "destination": end["matches"][0]["location"],
+            "show_fields": "cost",
+        }
+        if result["plate"]:
+            params["plate"] = result["plate"]
+        data = self._get("/direction/driving", params, ROUTE_TTL,
+                         base="https://restapi.amap.com/v5")
+        for item in ((data.get("route") or {}).get("paths") or [])[:3]:
+            cost = item.get("cost") or {}
+            result["paths"].append({
+                "distance_m": _int(item.get("distance")),
+                "duration_min": _minutes(cost.get("duration")),
+                "restricted": str(item.get("restriction")) not in ("0", "None", ""),
+                "restriction": str(item.get("restriction") or ""),
+            })
+        return result
+
     # ---------- HTTP 与缓存 ----------
 
-    def _get(self, path, params, ttl):
+    def _get(self, path, params, ttl, base=None):
         params = {key: value for key, value in params.items()
                   if value not in (None, "")}
         cache_key = (path, tuple(sorted(params.items())))
@@ -169,7 +205,7 @@ class Amap:
         for _ in range(2):
             try:
                 response = requests.get(
-                    AMAP_BASE + path,
+                    (base or AMAP_BASE) + path,
                     params=dict(params, key=self.key),
                     timeout=self.timeout,
                 )

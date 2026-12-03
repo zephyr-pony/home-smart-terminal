@@ -33,7 +33,7 @@ __all__ = [
 
 def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
                   tasks=None, facts=None, home=None, weather=None, amap=None,
-                  skills=None, subagent_runner=None, docs=None):
+                  vehicles=None, skills=None, subagent_runner=None, docs=None):
     """聚合全部工具（memory + 日期 + items + 实体 + 任务 + 事实 + 设备 + 天气）。
 
     skills 是装好的技能（D89），subagent_runner 是只读子任务的入口；两者都由
@@ -63,7 +63,7 @@ def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
         tools.append(get_weather_tool(weather))
     # 本地生活（D106）：公交/换乘；没配高德 Key 时 amap 是空壳，不给模型看空工具
     if amap is not None and getattr(amap, "enabled", lambda: False)():
-        tools += get_local_tools(amap)
+        tools += get_local_tools(amap, vehicles)
     # 摄像头只在带摄像头的终端上可用；assistant 会按入口决定给不给模型看这个 schema
     tools.append(get_camera_tool())
     # 文件读写同样只在带附件的那一轮露出来

@@ -18,7 +18,8 @@ _JUNK_RE = re.compile(r"[\s，。！？、,.!?~～…]+")
 # 库结构版本（见 domain/migrate.py）。1 = 实体/待澄清/提案/设备事件；
 # 2 = 待澄清动作的 action_type（两阶段提交的载荷类型）；3 = payload；
 # 4 = 终端位置表（device_id → 房间）：多终端时提醒要知道「哪间屋」「哪台在卧室」；
-# 5 = 事件流水（看板「最近」用的那条时间线，D101）。
+# 5 = 事件流水（看板「最近」用的那条时间线，D101）；
+# 6 = 车辆表（D107）：限行/算路要按车牌，网页上可以登记多辆。
 AGENT_MIGRATIONS = [
     [
         """
@@ -92,12 +93,34 @@ AGENT_MIGRATIONS = [
         """,
         "CREATE INDEX IF NOT EXISTS idx_events_at ON events(at)",
     ],
+    [
+        """
+        CREATE TABLE IF NOT EXISTS vehicles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT DEFAULT '',
+            plate TEXT NOT NULL UNIQUE,
+            city TEXT DEFAULT '',
+            plate_kind TEXT DEFAULT 'local',
+            cartype INTEGER DEFAULT 0,
+            is_default INTEGER DEFAULT 0,
+            created_at TEXT
+        )
+        """,
+    ],
 ]
 
 
 def normalize_text(text):
     """去掉空白和标点，用于实体/候选匹配。"""
     return _JUNK_RE.sub("", str(text or ""))
+
+
+def normalize_plate(plate):
+    """车牌归一：去掉空格、点、间隔号，统一大写（浙A·12345 → 浙A12345）。"""
+    text = str(plate or "").upper()
+    for char in (" ", "\t", "·", ".", "-", "_"):
+        text = text.replace(char, "")
+    return text
 
 
 class AgentStore:
@@ -517,6 +540,105 @@ class AgentStore:
             "name": row[2] or "",
             "updated_at": row[3],
             "last_seen": row[4],
+        }
+
+    # ---------- 车辆（D107）----------
+    #
+    # 车牌不写进 .env：家里可能有两三辆车，还要能改。存在空间库里，网页上增删。
+    # plate_kind 决定限行规则：local=本地号牌 / regional=区域号牌 / foreign=外地号牌。
+
+    def add_vehicle(self, plate, name="", city="", plate_kind="local",
+                    cartype=0, is_default=False):
+        plate = normalize_plate(plate)
+        if not plate:
+            raise ValueError("车牌号是空的")
+        kind = str(plate_kind or "local").strip().lower()
+        if kind not in ("local", "regional", "foreign"):
+            kind = "local"
+        try:
+            cartype = int(cartype)
+        except (TypeError, ValueError):
+            cartype = 0
+        if cartype not in (0, 1, 2):
+            cartype = 0
+        now = datetime.now().isoformat()
+        with self._lock:
+            if is_default:
+                self.conn.execute("UPDATE vehicles SET is_default=0")
+            self.conn.execute(
+                "INSERT INTO vehicles (name, plate, city, plate_kind, cartype, "
+                "is_default, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(plate) DO UPDATE SET name=excluded.name, "
+                "city=excluded.city, plate_kind=excluded.plate_kind, "
+                "cartype=excluded.cartype, is_default=excluded.is_default",
+                (str(name or "").strip(), plate, str(city or "").strip(),
+                 kind, cartype, 1 if is_default else 0, now),
+            )
+            # 第一辆车自动当默认车，省得用户还要多点一次
+            count = self.conn.execute(
+                "SELECT COUNT(*) FROM vehicles"
+            ).fetchone()[0]
+            if count == 1:
+                self.conn.execute("UPDATE vehicles SET is_default=1")
+            self.conn.commit()
+            row = self.conn.execute(
+                "SELECT id, name, plate, city, plate_kind, cartype, is_default, "
+                "created_at FROM vehicles WHERE plate=?", (plate,),
+            ).fetchone()
+        return self._vehicle_row(row)
+
+    def list_vehicles(self):
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, name, plate, city, plate_kind, cartype, is_default, "
+                "created_at FROM vehicles ORDER BY is_default DESC, id"
+            ).fetchall()
+        return [self._vehicle_row(row) for row in rows]
+
+    def delete_vehicle(self, vehicle_id):
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT id, name, plate, city, plate_kind, cartype, is_default, "
+                "created_at FROM vehicles WHERE id=?", (int(vehicle_id),),
+            ).fetchone()
+            if not row:
+                return None
+            self.conn.execute("DELETE FROM vehicles WHERE id=?", (int(vehicle_id),))
+            # 删掉的是默认车就把最早那辆顶上，别让「默认车」悬空
+            if row[6]:
+                self.conn.execute(
+                    "UPDATE vehicles SET is_default=1 WHERE id=("
+                    "SELECT id FROM vehicles ORDER BY id LIMIT 1)"
+                )
+            self.conn.commit()
+        return self._vehicle_row(row)
+
+    def set_default_vehicle(self, vehicle_id):
+        with self._lock:
+            self.conn.execute("UPDATE vehicles SET is_default=0")
+            self.conn.execute(
+                "UPDATE vehicles SET is_default=1 WHERE id=?", (int(vehicle_id),)
+            )
+            self.conn.commit()
+        return self.get_default_vehicle()
+
+    def get_default_vehicle(self):
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT id, name, plate, city, plate_kind, cartype, is_default, "
+                "created_at FROM vehicles ORDER BY is_default DESC, id LIMIT 1"
+            ).fetchone()
+        return self._vehicle_row(row)
+
+    @staticmethod
+    def _vehicle_row(row):
+        if not row:
+            return None
+        return {
+            "id": row[0], "name": row[1] or "", "plate": row[2] or "",
+            "city": row[3] or "", "plate_kind": row[4] or "local",
+            "cartype": row[5] or 0, "is_default": bool(row[6]),
+            "created_at": row[7],
         }
 
     # ---------- 事件流水（D101）----------

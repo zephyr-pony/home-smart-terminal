@@ -19,6 +19,9 @@ pillow==11.3.0
 openpyxl==3.1.5
 # 农历/节气/传统节日（D72）：纯 Python 的 1900–2099 年月表，离线、无其它依赖
 cnlunar==0.2.5
+# 法定节假日/调休（D107）：限行只在工作日生效，周末和调休得算准。
+# 1.11.0 覆盖 2026 年；1.12+ 要求 Python>=3.10，项目还留 3.9。
+chinesecalendar==1.11.0
 # 文档知识库的 OCR（D105）：中文识别质量比 tesseract 好一档（tesseract 会把
 # 「烹饪」认成「豪饪」），tesseract 仍留在镜像里做兜底。
 # opencv 必须钉 4.x：5.x 要求 numpy>=2，而 sherpa-onnx 是按 numpy 1.26 钉的。

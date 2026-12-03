@@ -53,9 +53,11 @@
 | `agent/legacy.py` | 旧数据迁移：记忆分类、日期解析、迁移计划 |
 | `agent/lifespan.py` | 物品的两种钟：食品保质期、日用品更换/补货周期（品类 + 规格 → 期限，日期只在代码里算，D103） |
 | `agent/receipt.py` | 小票 → 物品表：提示词、JSON 容错、洗掉运费/配送费这类行（只解析不写库，D103） |
+| `agent/restrictions.py` | 限行规则表：城市/号牌类型/时段 → 今天限不限，节假日靠 `chinesecalendar`（D107） |
+| `agent/vehicles.py` | 车辆登记：多辆、默认车、车牌/城市/号牌类型，存 `agent.db` 的 `vehicles`（D107） |
 | `server.py` | FastAPI 服务端：启动/依赖/提醒循环/设备语音/MCP，路由组在 `api/` |
 | `api/views.py` | 只读看板与统计路由：`/api/status` `/stats` `/board` `/weather` `/display` `/thinking` `/usage` `/prints` `/printer` `/dialogue` `/speakers` `/devices` `/profile` `/spaces` |
-| `api/data.py` | 列表与写入路由：记忆/物品/任务/事实/实体的查询、删除、任务完成/取消/改期，小票与库存 `/api/items/receipt` `/api/items/commit` `/api/items/estimate` |
+| `api/data.py` | 列表与写入路由：记忆/物品/任务/事实/实体的查询、删除、任务完成/取消/改期，小票与库存 `/api/items/receipt` `/api/items/commit` `/api/items/estimate`，车辆 `/api/vehicles` |
 | `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `api/chat.py` | 会话路由：`/api/ask`、`/api/chat`、`/api/voice`、`/v1/chat/completions`（2026-12-02 从 server.py 搬出） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
@@ -687,8 +689,15 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 - 城市与天气同源：优先 facts 的「家 / 所在城市」，`AMAP_CITY` 只兜底；都没有就让模型问。
 - `transit_route` 的起点终点先 geocode，认不出来就如实说「地址没认出来」并让用户给门牌/
   地标；别把「家」「公司」直接当地名，先查事实库里的地址。
-- **限行暂缓**：高德的 `restriction` 只是「这条路线当前限不限」，不是「今天限几号」的
-  政策接口。杭州规则要另做（含法定节假日/调休），做之前先把数据源定下来。
+- **限行分两层（D107）**：政策问答走 `agent/restrictions.py` 的城市规则表（先收杭州样例）；
+  具体路线走 `driving_restriction` 带车牌算路（全国）。规则表没收录的城市**如实说没收录**，
+  不许拿杭州/别的城市套。
+- **车辆登记**在网页「设置 → 车辆」，存在空间库 `agent.db` 的 `vehicles` 表（多辆、默认车、
+  车牌/城市/号牌类型/能源类型），不进 `.env`；`vehicle_list` 只读，增删走网页。
+- 政策答案必须带规则核对日期和「以官方公告为准」；节假日/调休靠 `chinesecalendar`
+  （1.11.0 覆盖 2026），没装或超出年份就退化成周一到周五并注明。
+- 高德「限行尾号」是商务接口，公开文档里没有；以后拿到权限再接全国政策，
+  不要拿算路结果冒充政策。
 
 ### Web Push
 

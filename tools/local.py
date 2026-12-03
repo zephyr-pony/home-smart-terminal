@@ -1,15 +1,17 @@
-"""本地生活：公交线路/站点、公共交通换乘（D106）。
+"""本地生活：公交线路/站点、公共交通换乘、限行（D106/D107）。
 
 只给事实，不给建议话术。高德公开接口没有实时到站，工具描述里把这条写死，
 免得模型把「预计耗时」说成「下一班还有几分钟」。
 """
 
+from agent import restrictions
+
 from .common import _build
 
 
-def get_local_tools(amap):
+def get_local_tools(amap, vehicles=None):
     """amap 没配 Key 时调用方不会传进来（assistant 侧判断）。"""
-    return [
+    tools = [
         _build(
             name="bus_line",
             description=(
@@ -55,7 +57,59 @@ def get_local_tools(amap):
                 amap, origin, destination, city
             ),
         ),
+        _build(
+            name="traffic_restriction",
+            description=(
+                "查某城市今天限行几号、我的车今天限不限。只覆盖已收录规则的城市"
+                "（现在只有杭州样例）；没收录的城市要如实说「还没收录」，"
+                "**不要拿杭州/别的城市规则去套**。政策会变，答案要带「以官方公告为准」。"
+                "用户没说哪辆车时先用 vehicle_list 看默认车。"
+            ),
+            properties={
+                "city": {"type": "string", "description": "城市名；不传用车的城市或家里城市"},
+                "plate": {"type": "string", "description": "车牌号；不传用默认车"},
+                "plate_kind": {
+                    "type": "string",
+                    "enum": ["local", "regional", "foreign"],
+                    "description": "号牌类型：local=本地 / regional=区域号牌 / foreign=外地；不传按车牌猜",
+                },
+            },
+            required=[],
+            execute=lambda city="", plate="", plate_kind="": _restriction(
+                amap, vehicles, city, plate, plate_kind
+            ),
+        ),
+        _build(
+            name="driving_restriction",
+            description=(
+                "带车牌算一条具体路线，现在会不会被限行（全国，高德算路数据）。"
+                "只回答「走这条路会不会限」，不是「今天限几号」；政策问题用 traffic_restriction。"
+                "origin/destination 用具体地点或地址，别把「家」「公司」直接当地名。"
+            ),
+            properties={
+                "origin": {"type": "string", "description": "起点：地点名或地址"},
+                "destination": {"type": "string", "description": "终点：地点名或地址"},
+                "plate": {"type": "string", "description": "车牌号；不传用默认车"},
+                "city": {"type": "string", "description": "城市名；不传用家里城市"},
+            },
+            required=["origin", "destination"],
+            execute=lambda origin, destination, plate="", city="": _driving(
+                amap, vehicles, origin, destination, plate, city
+            ),
+        ),
     ]
+    if vehicles is not None:
+        tools.append(_build(
+            name="vehicle_list",
+            description=(
+                "看家里登记了哪些车（名称、车牌、城市、号牌类型、默认车）。"
+                "用户说「我的车」但没说是哪辆时，先查这个；没登记就让他去网页「设置 → 车辆」加。"
+            ),
+            properties={},
+            required=[],
+            execute=lambda: _vehicle_list(vehicles),
+        ))
+    return tools
 
 
 def _bus_line(amap, keywords, city):
@@ -140,3 +194,115 @@ def _transit(amap, origin, destination, city):
             line += "\n  " + "；".join(detail)
         plans.append(line)
     return head + "\n" + "\n".join(plans)
+
+
+def _vehicle_list(vehicles):
+    rows = vehicles.list()
+    if not rows:
+        return ("还没登记车辆。去网页「设置 → 车辆」加一辆（车牌、城市、号牌类型），"
+                "我才能按车牌判断限行。")
+    from agent.vehicles import KIND_LABELS
+
+    lines = []
+    for row in rows:
+        parts = [row["plate"]]
+        if row["name"]:
+            parts.insert(0, row["name"])
+        extra = []
+        if row["city"]:
+            extra.append(row["city"])
+        extra.append(KIND_LABELS.get(row["plate_kind"], row["plate_kind"]))
+        if row["is_default"]:
+            extra.append("默认")
+        lines.append("- %s（%s）" % (" · ".join(parts), "，".join(extra)))
+    return "登记的车：\n" + "\n".join(lines)
+
+
+def _restriction(amap, vehicles, city, plate, plate_kind):
+    car = None
+    if vehicles is not None:
+        if plate:
+            car = vehicles.pick(plate=plate)
+        else:
+            car = vehicles.pick()
+    effective_plate = plate or (car or {}).get("plate", "")
+    kind = plate_kind or (car or {}).get("plate_kind", "")
+    city = city or (car or {}).get("city", "")
+    if not city:
+        try:
+            city = amap.city()
+        except Exception as exc:
+            return "还不知道城市：%s" % exc
+
+    info = restrictions.check(city, effective_plate, kind)
+    if info is None:
+        covered = "、".join(restrictions.cities()) or "暂无"
+        return ("还没收录「%s」的限行规则（现在只收了 %s）。"
+                "如果要知道某条路会不会被限，可以给我起点终点和车牌，我按高德的算路结果查。"
+                % (city, covered))
+
+    plate_line = "没登记车牌，只能给规则"
+    if effective_plate:
+        if info["restricted_today"] is None:
+            plate_line = "%s：今天不按尾号限（%s）" % (
+                effective_plate, info["plate_kind_label"])
+        elif info["restricted_today"]:
+            plate_line = "%s（尾号 %s）：今天限行" % (
+                effective_plate, info["tail"])
+        else:
+            plate_line = "%s（尾号 %s）：今天不限" % (
+                effective_plate, info["tail"])
+        if info["restricted_today"]:
+            plate_line += "；现在%s在限行时段" % (
+                "正" if info["restricted_now"] else "不")
+
+    if not info["is_workday"]:
+        rule_line = "今天不是工作日（周末/法定节假日），不限行。"
+    elif info["all_numbers"]:
+        rule_line = "今天工作日，%s全号段限行；时段 %s。" % (
+            info["plate_kind_label"], "、".join(info["windows"]))
+    else:
+        tails = " 和 ".join(str(t) for t in info["tails"]) or "无"
+        rule_line = "今天工作日，%s限尾号 %s；时段 %s。" % (
+            info["plate_kind_label"], tails, "、".join(info["windows"]))
+
+    holiday = "" if info["holiday_source"] == "chinese-calendar" else \
+        "（没装节假日数据，只按周一到周五算，调休可能不准）"
+    return "\n".join([
+        "%s %s（%s）：" % (info["city"], info["date"], info["weekday"]),
+        "- " + rule_line + holiday,
+        "- " + plate_line,
+        "- 范围：%s。%s" % (info["scope"], info["note"]),
+        "- 规则核对：%s · %s；以官方公告为准。" % (
+            info["updated"], info["source"]),
+    ])
+
+
+def _driving(amap, vehicles, origin, destination, plate, city):
+    car = None
+    if vehicles is not None and not plate:
+        car = vehicles.pick()
+    effective_plate = plate or (car or {}).get("plate", "")
+    try:
+        data = amap.driving_restriction(origin, destination, effective_plate, city)
+    except Exception as exc:
+        return "没查到：%s" % exc
+    start = data["origin"]["matches"]
+    end = data["destination"]["matches"]
+    if not start or not end:
+        return "地址没认出来：起点「%s」、终点「%s」。给我更具体的门牌或地标。" % (
+            origin, destination)
+    if not data["paths"]:
+        return "没找到从「%s」到「%s」的驾车路线。" % (
+            start[0]["name"], end[0]["name"])
+    path = data["paths"][0]
+    head = "从「%s」到「%s」：约 %d 分钟，%.1f 公里。" % (
+        start[0]["name"], end[0]["name"], path["duration_min"],
+        path["distance_m"] / 1000.0)
+    if not effective_plate:
+        return head + "没给车牌，判断不了限行；告诉我车牌或先在设置里登记。"
+    if path["restricted"]:
+        tail = "这辆车（%s）走这条路线**有限行路段，无法规避**。" % effective_plate
+    else:
+        tail = "这辆车（%s）按当前规则走这条路线不限行。" % effective_plate
+    return head + tail + "\n按高德算路数据，具体以现场标志和官方公告为准。"
