@@ -9,7 +9,7 @@ from agent import restrictions
 from .common import _build
 
 
-def get_local_tools(amap, vehicles=None):
+def get_local_tools(amap, vehicles=None, rules=None):
     """amap 没配 Key 时调用方不会传进来（assistant 侧判断）。"""
     tools = [
         _build(
@@ -64,7 +64,8 @@ def get_local_tools(amap, vehicles=None):
                 "（现在只有杭州样例）；没收录的城市要如实说「还没收录」，"
                 "**不要拿杭州/别的城市规则去套**。政策会变，答案要带「以官方公告为准」。"
                 "**只要用户问限行/限号/尾号，就必须先调用本工具**，哪怕你觉得知道这个城市；"
-                "工具说没收录就照实说，不许凭记忆给城市规则。"
+                "工具说没收录时，不要直接答不知道：按提示先用 web_search/web_fetch 查官方公告，"
+                "找到后调用 rule_propose 记成待确认（用户确认后才生效）；查不到就照实说。"
                 "用户没说哪辆车时先用 vehicle_list 看默认车。"
             ),
             properties={
@@ -78,7 +79,7 @@ def get_local_tools(amap, vehicles=None):
             },
             required=[],
             execute=lambda city="", plate="", plate_kind="": _restriction(
-                amap, vehicles, city, plate, plate_kind
+                amap, vehicles, rules, city, plate, plate_kind
             ),
         ),
         _build(
@@ -220,7 +221,7 @@ def _vehicle_list(vehicles):
     return "登记的车：\n" + "\n".join(lines)
 
 
-def _restriction(amap, vehicles, city, plate, plate_kind):
+def _restriction(amap, vehicles, rules, city, plate, plate_kind):
     car = None
     if vehicles is not None:
         if plate:
@@ -230,18 +231,34 @@ def _restriction(amap, vehicles, city, plate, plate_kind):
     effective_plate = plate or (car or {}).get("plate", "")
     kind = plate_kind or (car or {}).get("plate_kind", "")
     city = city or (car or {}).get("city", "")
-    if not city:
+    if not city and amap is not None:
         try:
             city = amap.city()
         except Exception as exc:
             return "还不知道城市：%s" % exc
+    if not city:
+        return "要查哪个城市？告诉我城市和车牌，我才知道按哪套规则算。"
 
-    info = restrictions.check(city, effective_plate, kind)
+    if rules is not None:
+        info = rules.check(city, effective_plate, kind)
+    else:
+        info = restrictions.check(city, effective_plate, kind)
+
     if info is None:
-        covered = "、".join(restrictions.cities()) or "暂无"
-        return ("还没收录「%s」的限行规则（现在只收了 %s）。"
-                "如果要知道某条路会不会被限，可以给我起点终点和车牌，我按高德的算路结果查。"
-                % (city, covered))
+        if rules is not None:
+            rules.record_gap(city, kind)
+            pending = rules.pending(city)
+            if pending:
+                sources = "、".join(sorted({
+                    (row.get("source_title") or "来源未记") for row in pending
+                }))
+                return ("「%s」已经查到 %d 条规则，但还没确认（来源：%s）。"
+                        "去网页「设置 → 限行规则」点「采纳」后才会生效；"
+                        "没确认前我不拿它当答案。" % (city, len(pending), sources))
+        return ("还没收录「%s」的限行规则。我可以现在去查官方公告："
+                "用 web_search 搜「%s 限行 官方」，用 web_fetch 打开政府/交警页面，"
+                "找到原文后调用 rule_propose 记成待确认；查不到就照实说没找到，"
+                "不要凭记忆答。") % (city, city)
 
     plate_line = "没登记车牌，只能给规则"
     if effective_plate:
@@ -270,14 +287,17 @@ def _restriction(amap, vehicles, city, plate, plate_kind):
 
     holiday = "" if info["holiday_source"] == "chinese-calendar" else \
         "（没装节假日数据，只按周一到周五算，调休可能不准）"
-    return "\n".join([
+    lines = [
         "%s %s（%s）：" % (info["city"], info["date"], info["weekday"]),
         "- " + rule_line + holiday,
         "- " + plate_line,
         "- 范围：%s。%s" % (info["scope"], info["note"]),
         "- 规则核对：%s · %s；以官方公告为准。" % (
-            info["updated"], info["source"]),
-    ])
+            info["updated"] or "日期未知", info["source"]),
+    ]
+    if info.get("stale"):
+        lines.append("- 这条规则已经很久没核对，可能已过期；建议我重新查一次官方公告。")
+    return "\n".join(lines)
 
 
 def _driving(amap, vehicles, origin, destination, plate, city):

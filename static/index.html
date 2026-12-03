@@ -968,6 +968,17 @@ html, body {
           </div>
         </div>
 
+        <div class="section-title">限行规则（自我补全）</div>
+        <div class="card">
+          <div id="rules-status" class="muted">正在检查…</div>
+          <div id="rules-pending"></div>
+          <div id="rules-active"></div>
+          <div id="rules-gaps" class="muted"></div>
+          <div class="row-actions">
+            <button id="rules-refresh" class="small-btn" type="button">刷新</button>
+          </div>
+        </div>
+
         <div class="section-title">知识库（文档）</div>
         <div class="card">
           <div id="docs-status" class="muted">正在检查…</div>
@@ -1143,6 +1154,11 @@ html, body {
   var vehicleDefault = document.getElementById('vehicle-default');
   var vehicleAdd = document.getElementById('vehicle-add');
   var vehiclesRefresh = document.getElementById('vehicles-refresh');
+  var rulesStatus = document.getElementById('rules-status');
+  var rulesPending = document.getElementById('rules-pending');
+  var rulesActive = document.getElementById('rules-active');
+  var rulesGaps = document.getElementById('rules-gaps');
+  var rulesRefresh = document.getElementById('rules-refresh');
   var thinkingSummary = document.getElementById('thinking-summary');
   var thinkingList = document.getElementById('thinking-list');
   var usageSummary = document.getElementById('usage-summary');
@@ -1499,7 +1515,7 @@ html, body {
     if (name === 'board') loadBoard(false);
     if (name === 'overview') loadOverview();
     if (name === 'data') loadData(currentDataKind);
-    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); loadVehicles(); }
+    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); loadVehicles(); loadRules(); }
   }
 
   // ================= 看板（D82） =================
@@ -2857,6 +2873,109 @@ html, body {
       });
   }
 
+  // ---- 限行规则（D109）：模型查到的规则先在这里给人确认 ----
+  var RULE_KINDS = { local: '本地号牌', regional: '区域号牌', foreign: '外地号牌' };
+  var WEEK_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+
+  function ruleWindowsText(windows) {
+    return (windows || []).map(function(pair) {
+      return (pair || []).join('-');
+    }).join('、');
+  }
+
+  function ruleTailsText(tails) {
+    var parts = [];
+    Object.keys(tails || {}).forEach(function(day) {
+      var index = parseInt(day, 10);
+      var list = tails[day] || [];
+      if (!isNaN(index) && list.length) {
+        parts.push((WEEK_NAMES[index] || day) + ' ' + list.join('/'));
+      }
+    });
+    return parts.join('，');
+  }
+
+  function isGovUrl(url) {
+    try {
+      var host = String(url || '').replace(/^https?:\/\//i, '').split('/')[0];
+      return /(^|\.)gov\.cn$/i.test(host);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function loadRules() {
+    if (!rulesStatus) return;
+    apiFetch('/api/rules').then(function(d) {
+      var pending = d.pending || [];
+      var active = d.active || [];
+      var gaps = d.gaps || [];
+      rulesStatus.textContent = pending.length
+        ? ('有 ' + pending.length + ' 条查到的规则等你确认；确认前不会拿来回答。')
+        : (active.length ? ('已生效 ' + active.length + ' 条规则。')
+                         : '还没有额外城市的限行规则。');
+      if (rulesPending) {
+        rulesPending.innerHTML = pending.map(function(rule) {
+          var meta = [
+            ruleWindowsText(rule.windows),
+            rule.all_numbers ? '全号段' : ruleTailsText(rule.tails)
+          ].filter(Boolean).join(' · ');
+          var source = rule.source_url
+            ? '<a class="muted" href="' + esc(rule.source_url) +
+              '" target="_blank" rel="noreferrer">' +
+              esc(rule.source_title || rule.source_url) + '</a>'
+            : esc(rule.source_title || '来源未记录');
+          return '<div class="db-line"><b>' + esc(rule.city) + ' · ' +
+            esc(RULE_KINDS[rule.plate_kind] || rule.plate_kind) + '</b> ' +
+            '<span class="muted">' + esc(meta) + '</span><br>' +
+            '<span class="muted">' + esc(rule.scope || '') + '</span><br>' +
+            source + (isGovUrl(rule.source_url)
+              ? ' <span class="muted">（政府域名）</span>'
+              : ' <span class="muted">（非政府域名，请核对）</span>') +
+            '<div class="muted">原文：' + esc(rule.quote || '') + '</div>' +
+            '<button class="small-btn primary" data-rule-confirm="' +
+              esc(rule.id) + '" type="button">采纳</button> ' +
+            '<button class="small-btn danger" data-rule-reject="' +
+              esc(rule.id) + '" type="button">不要</button></div>';
+        }).join('');
+      }
+      if (rulesActive) {
+        rulesActive.innerHTML = active.map(function(rule) {
+          var meta = [
+            ruleWindowsText(rule.windows),
+            rule.all_numbers ? '全号段' : ruleTailsText(rule.tails)
+          ].filter(Boolean).join(' · ');
+          return '<div class="db-line"><b>' + esc(rule.city) + ' · ' +
+            esc(RULE_KINDS[rule.plate_kind] || rule.plate_kind) + '</b> ' +
+            '<span class="muted">' + esc(meta) + '</span> ' +
+            '<span class="muted">核对 ' +
+            esc(String(rule.checked_at || rule.confirmed_at || '').slice(0, 10)) +
+            '</span>' + (rule.source_url
+              ? ' <a class="muted" href="' + esc(rule.source_url) +
+                '" target="_blank" rel="noreferrer">来源</a>' : '') + '</div>';
+        }).join('');
+      }
+      if (rulesGaps) {
+        rulesGaps.textContent = gaps.length
+          ? ('还没收录：' + gaps.map(function(gap) {
+              return gap.city + '（问过 ' + (gap.count || 1) + ' 次）';
+            }).join('、') + '。再问一次我会去查官方公告。')
+          : '';
+      }
+    }).catch(function(err) {
+      rulesStatus.textContent = '读取失败：' + requestErrorText(err);
+    });
+  }
+
+  function decideRule(id, action) {
+    apiFetch('/api/rules/' + encodeURIComponent(id) + '/' + action,
+             { method: 'POST' })
+      .then(loadRules)
+      .catch(function(err) {
+        rulesStatus.textContent = '操作失败：' + requestErrorText(err);
+      });
+  }
+
   // ---- 谁的声音（D96 声纹）：只核对和删除，登记在设备上说一句 ----
   // 知识库（D105）：说明书/保修单。上传 → 服务端解析 + 核型号 + 切块索引。
   function loadDocs() {
@@ -3347,6 +3466,16 @@ html, body {
       if (del) { deleteVehicle(del.getAttribute('data-vehicle')); return; }
       var def = e.target.closest ? e.target.closest('button[data-vehicle-default]') : null;
       if (def) setDefaultVehicle(def.getAttribute('data-vehicle-default'));
+    });
+  }
+  // 限行规则：刷新 / 采纳 / 不要
+  if (rulesRefresh) rulesRefresh.addEventListener('click', loadRules);
+  if (rulesPending) {
+    rulesPending.addEventListener('click', function(e) {
+      var ok = e.target.closest ? e.target.closest('button[data-rule-confirm]') : null;
+      if (ok) { decideRule(ok.getAttribute('data-rule-confirm'), 'confirm'); return; }
+      var no = e.target.closest ? e.target.closest('button[data-rule-reject]') : null;
+      if (no) decideRule(no.getAttribute('data-rule-reject'), 'reject');
     });
   }
   if (profileList) {

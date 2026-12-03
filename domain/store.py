@@ -8,7 +8,9 @@ import os
 import re
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timedelta
+from urllib.parse import urlparse
 
 from config import AGENT_DB_PATH, PENDING_ACTION_TTL_SECONDS
 from domain.migrate import add_column, ensure_schema
@@ -106,6 +108,48 @@ AGENT_MIGRATIONS = [
             created_at TEXT
         )
         """,
+    ],
+    [
+        """
+        CREATE TABLE IF NOT EXISTS restriction_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            proposal_id TEXT NOT NULL,
+            city TEXT NOT NULL,
+            plate_kind TEXT NOT NULL,
+            all_numbers INTEGER DEFAULT 0,
+            windows TEXT NOT NULL,
+            tails TEXT DEFAULT '{}',
+            scope TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            source_url TEXT DEFAULT '',
+            source_title TEXT DEFAULT '',
+            quote TEXT DEFAULT '',
+            effective_from TEXT DEFAULT '',
+            origin TEXT DEFAULT 'llm',
+            status TEXT DEFAULT 'proposed',
+            fetched_at TEXT,
+            confirmed_at TEXT,
+            review_after TEXT,
+            checked_at TEXT,
+            created_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_rules_city_status "
+        "ON restriction_rules(city, status)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_rules_proposal "
+        "ON restriction_rules(proposal_id, plate_kind)",
+        """
+        CREATE TABLE IF NOT EXISTS rule_gaps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            city TEXT NOT NULL,
+            plate_kind TEXT DEFAULT '',
+            question TEXT DEFAULT '',
+            asked_at TEXT,
+            status TEXT DEFAULT 'open',
+            resolved_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_gaps_status ON rule_gaps(status, city)",
     ],
 ]
 
@@ -641,6 +685,214 @@ class AgentStore:
             "created_at": row[7],
         }
 
+    # ---------- 限行规则与缺口（D109）----------
+    #
+    # 规则不写死在代码里：模型查到官方公告后先提议（proposed），用户在网页上确认
+    # 才生效（active）。确认新规则会把同城市同号牌类型的旧规则标成 replaced，
+    # 留作追溯；review_after 到期后工具会提示「可能过期」。
+
+    def add_rule_proposal(self, city, plate_kind, windows, tails,
+                          all_numbers=False, scope="", note="",
+                          source_url="", source_title="", quote="",
+                          effective_from="", origin="llm", proposal_id=""):
+        city = str(city or "").strip()[:20]
+        plate_kind = str(plate_kind or "").strip().lower()
+        if not city:
+            raise ValueError("城市是空的")
+        if plate_kind not in ("local", "regional", "foreign"):
+            raise ValueError("号牌类型只能是 local/regional/foreign")
+        proposal_id = str(proposal_id or uuid.uuid4().hex)[:40]
+        now = datetime.now().isoformat()
+        row = (
+            proposal_id, city, plate_kind, 1 if all_numbers else 0,
+            json.dumps(windows or [], ensure_ascii=False),
+            json.dumps(tails or {}, ensure_ascii=False),
+            str(scope or "").strip()[:120], str(note or "").strip()[:200],
+            str(source_url or "").strip()[:500],
+            str(source_title or "").strip()[:120],
+            str(quote or "").strip()[:500],
+            str(effective_from or "").strip()[:10],
+            str(origin or "llm"), "proposed", now, now,
+        )
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO restriction_rules (proposal_id, city, plate_kind, "
+                "all_numbers, windows, tails, scope, note, source_url, "
+                "source_title, quote, effective_from, origin, status, "
+                "fetched_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?, ?, ?, ?, ?)", row,
+            )
+            self.conn.commit()
+            found = self._rules_locked("proposal_id=?", (proposal_id,))
+        return {"proposal_id": proposal_id, "rules": found}
+
+    def list_rules(self, status="", city=""):
+        clauses, params = [], []
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        if city:
+            clauses.append("city=?")
+            params.append(city)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._lock:
+            return self._rules_locked(where.lstrip(), tuple(params))
+
+    def active_rule(self, city, plate_kind):
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM restriction_rules WHERE city=? AND plate_kind=? "
+                "AND status='active' ORDER BY id DESC LIMIT 1",
+                (str(city or "").strip(), str(plate_kind or "").strip()),
+            ).fetchone()
+        return _rule_row(row)
+
+    def active_rules(self, city):
+        if not city:
+            return []
+        with self._lock:
+            return self._rules_locked(
+                "WHERE city=? AND status='active'", (city,)
+            )
+
+    def active_rule(self, city, plate_kind):
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM restriction_rules WHERE city=? AND plate_kind=? "
+                "AND status='active' ORDER BY id DESC LIMIT 1",
+                (str(city or "").strip(), str(plate_kind or "").strip()),
+            ).fetchone()
+        return _rule_row(row)
+
+    def active_rule(self, city, plate_kind):
+        with self._lock:
+            rows = self._rules_locked(
+                "WHERE city=? AND plate_kind=? AND status='active'",
+                (str(city or "").strip(),
+                 str(plate_kind or "").strip().lower()),
+            )
+        return rows[-1] if rows else None
+
+    def pending_rules(self, city=""):
+        return self.list_rules(status="proposed", city=city)
+
+    def confirm_rule(self, proposal_id):
+        """确认一组提案（同一 proposal_id 的所有号牌类型）。"""
+        proposal_id = str(proposal_id or "").strip()
+        if not proposal_id:
+            return None
+        now = datetime.now()
+        with self._lock:
+            rows = self._rules_locked("proposal_id=?", (proposal_id,))
+            if not rows:
+                return None
+            for row in rows:
+                self.conn.execute(
+                    "UPDATE restriction_rules SET status='superseded', checked_at=? "
+                    "WHERE city=? AND plate_kind=? AND status='active'",
+                    (now.isoformat(), row["city"], row["plate_kind"]),
+                )
+            self.conn.execute(
+                "UPDATE restriction_rules SET status='active', confirmed_at=?, "
+                "checked_at=? WHERE proposal_id=?",
+                (now.isoformat(), now.isoformat(), proposal_id),
+            )
+            for city in {row["city"] for row in rows}:
+                self.conn.execute(
+                    "UPDATE rule_gaps SET status='resolved', resolved_at=? "
+                    "WHERE city=? AND resolved_at IS NULL",
+                    (now.isoformat(), city),
+                )
+            self.conn.commit()
+            return self._rules_locked("proposal_id=?", (proposal_id,))
+
+    def confirm_rule_row(self, rule_id):
+        """按单条 id 确认（网页上一条一条点）；连它的 proposal 一起生效。"""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT proposal_id FROM restriction_rules WHERE id=?",
+                (int(rule_id),),
+            ).fetchone()
+        return self.confirm_rule(row[0]) if row else None
+
+    def reject_rule(self, proposal_id):
+        with self._lock:
+            cur = self.conn.execute(
+                "UPDATE restriction_rules SET status='rejected' "
+                "WHERE proposal_id=? AND status='proposed'",
+                (str(proposal_id or "").strip(),),
+            )
+            self.conn.commit()
+        return cur.rowcount > 0
+
+    def reject_rule_row(self, rule_id):
+        with self._lock:
+            cur = self.conn.execute(
+                "UPDATE restriction_rules SET status='rejected' "
+                "WHERE id=? AND status='proposed'",
+                (int(rule_id),),
+            )
+            self.conn.commit()
+        return cur.rowcount > 0
+
+    def record_rule_gap(self, city, plate_kind="", question=""):
+        city = str(city or "").strip()[:20]
+        if not city:
+            return None
+        now = datetime.now().isoformat()
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT id FROM rule_gaps WHERE city=? AND status='open' "
+                "ORDER BY id DESC LIMIT 1", (city,),
+            ).fetchone()
+            if row:
+                self.conn.execute(
+                    "UPDATE rule_gaps SET asked_at=?, question=?, plate_kind=? "
+                    "WHERE id=?",
+                    (now, str(question or "")[:200], str(plate_kind or ""),
+                     row[0]),
+                )
+            else:
+                self.conn.execute(
+                    "INSERT INTO rule_gaps (city, plate_kind, question, "
+                    "asked_at, status) VALUES (?, ?, ?, ?, 'open')",
+                    (city, str(plate_kind or ""), str(question or "")[:200], now),
+                )
+            self.conn.commit()
+        return city
+
+    def list_rule_gaps(self, status="open", limit=20):
+        sql = "SELECT id, city, plate_kind, question, asked_at, status, resolved_at FROM rule_gaps"
+        params = []
+        if status == "open":
+            sql += " WHERE resolved_at IS NULL"
+        elif status:
+            sql += " WHERE status=?"
+            params.append(status)
+        sql += " ORDER BY asked_at DESC LIMIT ?"
+        params.append(max(1, min(int(limit or 20), 100)))
+        with self._lock:
+            rows = self.conn.execute(sql, params).fetchall()
+        return [{
+            "id": row[0], "city": row[1], "plate_kind": row[2] or "",
+            "question": row[3] or "", "asked_at": row[4],
+            "status": row[5], "resolved_at": row[6],
+        } for row in rows]
+
+    def _rules_locked(self, where="", params=()):
+        """调用方必须已持锁；内部用。where 不带 WHERE 时也能用。"""
+        sql = ("SELECT id, proposal_id, city, plate_kind, all_numbers, windows, "
+               "tails, scope, note, source_url, source_title, quote, "
+               "effective_from, origin, status, fetched_at, confirmed_at, "
+               "review_after, checked_at, created_at FROM restriction_rules")
+        if where:
+            if not where.upper().startswith("WHERE"):
+                where = "WHERE " + where
+            sql += " " + where
+        sql += " ORDER BY id"
+        rows = self.conn.execute(sql, params).fetchall()
+        return [_rule_row(row) for row in rows]
+
     # ---------- 事件流水（D101）----------
     #
     # 看板「最近」显示的是「这个家最近发生了什么」：门锁/灯这类设备事件、提醒念过的
@@ -689,3 +941,36 @@ class AgentStore:
     def close(self):
         with self._lock:
             self.conn.close()
+
+
+_RULE_FIELDS = (
+    "id", "proposal_id", "city", "plate_kind", "all_numbers", "windows",
+    "tails", "scope", "note", "source_url", "source_title", "quote",
+    "effective_from", "origin", "status", "fetched_at", "confirmed_at",
+    "review_after", "checked_at", "created_at",
+)
+
+
+def _rule_row(row):
+    if not row:
+        return None
+    data = dict(zip(_RULE_FIELDS, row))
+    try:
+        data["windows"] = json.loads(data.get("windows") or "[]")
+    except (TypeError, ValueError):
+        data["windows"] = []
+    try:
+        data["tails"] = json.loads(data.get("tails") or "{}")
+    except (TypeError, ValueError):
+        data["tails"] = {}
+    data["all_numbers"] = bool(data.get("all_numbers"))
+    return data
+
+
+def _official_url(url):
+    """政府域名才算官方来源；别把自媒体当公告。"""
+    try:
+        host = urlparse(str(url or "")).hostname or ""
+    except ValueError:
+        return False
+    return host == "gov.cn" or host.endswith(".gov.cn")

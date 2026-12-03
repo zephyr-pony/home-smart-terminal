@@ -1,14 +1,25 @@
-"""限行规则（D107）：城市规则表 + 工作日判断。
+"""限行规则（D107/D109）：城市规则表 + 工作日判断 + 自我补全。
 
-为什么要有这张表：高德公开接口只给「带车牌算路、这条路当前限不限」，
-没有「今天限几号」的政策接口（限行尾号接口是高德商务接口，个人拿不到）。
-所以政策问答只能自己收：一个城市一条规则，标好来源和核对日期。
+规则不再只写在代码里：内置一份杭州样例，其余城市由模型查官方公告后**提案**，
+用户在网页确认后才生效（proposed → active）。没收录的城市先把缺口记下来，
+不许拿别的城市规则套。
 
-现在只收了杭州（样例）。别的城市没有规则时，如实说没收录，让用户改用
-「这条路线会不会被限」的算路判断——不许拿杭州的尾号去套别的城市。
+分层：
+- `CITY_RULES`：内置样例，首次启动时写进库（origin=builtin）；
+- `RestrictionService`：读写库里的 active/proposed 规则、确认/拒绝、记缺口；
+- `evaluate`：纯函数，给一条规则和当前时间，算「今天/现在限不限」。
 """
 
-from datetime import datetime, time as dtime
+import uuid
+from datetime import date, datetime, time as dtime
+from urllib.parse import urlparse
+
+REVIEW_DAYS = 180
+KIND_LABELS = {
+    "local": "本地号牌",
+    "regional": "区域号牌",
+    "foreign": "外地号牌",
+}
 
 # 杭州：工作日高峰、按尾号限行。
 # 浙A普通号牌只在绕城高速围合区域内的高架路、快速路（含匝道/桥梁/隧道）限；
@@ -46,6 +57,214 @@ CITY_RULES = {
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
+class RestrictionService:
+    """库里的限行规则：查、提议、确认、拒绝、缺口。"""
+
+    def __init__(self, store):
+        self.store = store
+        self._seed()
+
+    def _seed(self):
+        """第一次用：把内置杭州样例写进库；已经有规则就不动。"""
+        try:
+            if self.store.list_rules(city="杭州"):
+                return
+            proposal_id = "seed-hangzhou"
+            data = CITY_RULES["杭州"]
+            for kind, plan in data["kinds"].items():
+                self.store.add_rule_proposal(
+                    "杭州", kind,
+                    [[start, end] for start, end in plan["windows"]],
+                    {str(day): list(tails)
+                     for day, tails in (plan["tails"] or {}).items()},
+                    all_numbers=plan["tails"] is None,
+                    scope=plan["scope"], note=data["note"],
+                    source_title="内置规则（D107）",
+                    quote="内置规则（D107），未附官方链接",
+                    effective_from=data["updated"],
+                    origin="builtin", proposal_id=proposal_id,
+                )
+            self.store.confirm_rule(proposal_id)
+        except Exception:
+            # 库坏了也不能让限行工具整个不可用；调用方会退回内置规则
+            pass
+
+    # ---------- 读 ----------
+
+    def check(self, city, plate="", plate_kind="", now=None):
+        city = str(city or "").strip()
+        if not city:
+            return None
+        plate = str(plate or "").strip().upper()
+        kind = str(plate_kind or "").strip().lower()
+        if kind not in KIND_LABELS:
+            kind = _guess_kind(plate)
+        try:
+            rule = self.store.active_rule(city, kind)
+        except Exception:
+            rule = None
+        if rule is None:
+            return check(city, plate, kind, now)   # 内置样例兜底
+        return evaluate(rule, plate, kind, now)
+
+    def active(self, city=""):
+        try:
+            return self.store.list_rules(status="active", city=city)
+        except Exception:
+            return []
+
+    def pending(self, city=""):
+        try:
+            return self.store.list_rules(status="proposed", city=city)
+        except Exception:
+            return []
+
+    def gaps(self):
+        try:
+            return self.store.list_rule_gaps()
+        except Exception:
+            return []
+
+    # ---------- 写 ----------
+
+    def propose(self, city, plate_kind, windows, tails, all_numbers=False,
+                scope="", note="", source_url="", source_title="", quote="",
+                effective_from="", proposal_id=""):
+        proposal_id = str(proposal_id or "").strip() or uuid.uuid4().hex
+        result = self.store.add_rule_proposal(
+            city, plate_kind, windows, tails, all_numbers=all_numbers,
+            scope=scope, note=note, source_url=source_url,
+            source_title=source_title, quote=quote,
+            effective_from=effective_from, origin="llm",
+            proposal_id=proposal_id,
+        )
+        return result["proposal_id"], result["rules"]
+
+    def confirm(self, rule_id):
+        return self.store.confirm_rule_row(rule_id)
+
+    def reject(self, rule_id):
+        return self.store.reject_rule_row(rule_id)
+
+    def record_gap(self, city, plate_kind="", question=""):
+        return self.store.record_rule_gap(city, plate_kind, question)
+
+
+def evaluate(rule, plate="", plate_kind="", now=None):
+    """给一条库里的规则，算今天/现在限不限（纯函数，不碰数据库）。"""
+    now = now or datetime.now()
+    day = now.date()
+    is_workday, holiday_source = _is_workday(day)
+    plate = str(plate or "").strip().upper()
+    kind = str(plate_kind or "").strip().lower()
+    if kind not in KIND_LABELS:
+        kind = _guess_kind(plate)
+
+    tails_map = {int(key): list(value)
+                 for key, value in (rule.get("tails") or {}).items()
+                 if str(key).isdigit()}
+    all_numbers = bool(rule.get("all_numbers"))
+    tails = []
+    if is_workday and not all_numbers:
+        tails = tails_map.get(day.weekday(), [])
+    all_numbers_today = is_workday and all_numbers
+    tail = _tail_digit(plate) if plate else None
+    if not is_workday:
+        restricted_today = False
+    elif all_numbers_today:
+        restricted_today = True
+    elif tail is not None and tails_map:
+        restricted_today = tail in tails
+    else:
+        restricted_today = None
+
+    restricted_now = False
+    windows = rule.get("windows") or []
+    if restricted_today:
+        for start, end in windows:
+            if _in_window(now.time(), start, end):
+                restricted_now = True
+                break
+
+    checked = _as_date(rule.get("checked_at") or rule.get("confirmed_at"))
+    stale = bool(checked and (date.today() - checked).days > REVIEW_DAYS)
+    return {
+        "city": rule.get("city") or "",
+        "date": day.isoformat(),
+        "weekday": _WEEKDAYS[day.weekday()],
+        "is_workday": is_workday,
+        "holiday_source": holiday_source,
+        "plate": plate,
+        "plate_kind": kind,
+        "plate_kind_label": KIND_LABELS.get(kind, kind),
+        "tail": tail,
+        "tails": tails,
+        "all_numbers": all_numbers_today,
+        "windows": ["%s-%s" % (pair[0], pair[1])
+                    for pair in windows if len(pair) >= 2],
+        "restricted_today": restricted_today,
+        "restricted_now": restricted_now,
+        "scope": rule.get("scope") or "",
+        "note": rule.get("note") or "",
+        "source": rule.get("source_title") or "内置规则",
+        "source_url": rule.get("source_url") or "",
+        "updated": rule.get("effective_from") or (
+            checked.isoformat() if checked else ""),
+        "stale": stale,
+        "effective_from": rule.get("effective_from") or "",
+        "quote": rule.get("quote") or "",
+    }
+
+
+def check(city, plate="", plate_kind="", now=None):
+    """内置样例的纯函数入口（没有库时/测试用）。"""
+    city = str(city or "").strip()
+    rule = CITY_RULES.get(city)
+    if not rule:
+        return None
+    now = now or datetime.now()
+    day = now.date()
+    is_workday, holiday_source = _is_workday(day)
+    plate = str(plate or "").strip().upper()
+    kind = str(plate_kind or "").strip().lower()
+    if kind not in rule["kinds"]:
+        kind = _guess_kind(plate)
+    plan = rule["kinds"][kind]
+    tails = []
+    if is_workday and plan["tails"]:
+        tails = list(plan["tails"].get(day.weekday(), ()))
+    all_numbers = is_workday and plan["tails"] is None
+    tail = _tail_digit(plate) if plate else None
+    if not is_workday:
+        restricted_today = False
+    elif all_numbers:
+        restricted_today = True
+    elif tail is not None and plan["tails"]:
+        restricted_today = tail in tails
+    else:
+        restricted_today = None
+    restricted_now = False
+    if restricted_today:
+        for start, end in plan["windows"]:
+            if _in_window(now.time(), start, end):
+                restricted_now = True
+                break
+    return {
+        "city": city, "date": day.isoformat(),
+        "weekday": _WEEKDAYS[day.weekday()], "is_workday": is_workday,
+        "holiday_source": holiday_source, "plate": plate,
+        "plate_kind": kind, "plate_kind_label": plan["label"],
+        "tail": tail, "tails": tails, "all_numbers": all_numbers,
+        "windows": ["%s-%s" % pair for pair in plan["windows"]],
+        "restricted_today": restricted_today,
+        "restricted_now": restricted_now,
+        "scope": plan["scope"], "note": rule["note"],
+        "source": rule["source"], "source_url": "",
+        "updated": rule["updated"], "stale": False,
+        "effective_from": "", "quote": "",
+    }
+
+
 def cities():
     return sorted(CITY_RULES)
 
@@ -54,68 +273,12 @@ def has_city(city):
     return str(city or "").strip() in CITY_RULES
 
 
-def check(city, plate="", plate_kind="", now=None):
-    """今天这辆车限不限行。返回 None 表示这个城市还没收录规则。
-
-    plate_kind 不传就按车牌猜：浙A → local，其它 → foreign。浙A区域号牌
-    从车牌上看不出来（要用户自己选），所以网页登记时显式存。
-    """
-    city = str(city or "").strip()
-    rule = CITY_RULES.get(city)
-    if not rule:
-        return None
-
-    now = now or datetime.now()
-    day = now.date()
-    is_workday, holiday_source = _is_workday(day)
-
-    plate = str(plate or "").strip().upper()
-    kind = str(plate_kind or "").strip().lower()
-    if kind not in rule["kinds"]:
-        kind = _guess_kind(plate)
-    plan = rule["kinds"][kind]
-
-    tails = []
-    if is_workday and plan["tails"]:
-        tails = list(plan["tails"].get(day.weekday(), ()))
-    all_numbers = is_workday and plan["tails"] is None
-    tail = _tail_digit(plate) if plate else None
-    restricted_today = None
-    if is_workday:
-        if all_numbers:
-            restricted_today = True
-        elif tail is not None and plan["tails"]:
-            restricted_today = tail in tails
-    else:
-        restricted_today = False
-
-    restricted_now = False
-    if restricted_today:
-        for start, end in plan["windows"]:
-            if _in_window(now.time(), start, end):
-                restricted_now = True
-                break
-
-    return {
-        "city": city,
-        "date": day.isoformat(),
-        "weekday": _WEEKDAYS[day.weekday()],
-        "is_workday": is_workday,
-        "holiday_source": holiday_source,
-        "plate": plate,
-        "plate_kind": kind,
-        "plate_kind_label": plan["label"],
-        "tail": tail,
-        "tails": tails,
-        "all_numbers": all_numbers,
-        "windows": ["%s-%s" % pair for pair in plan["windows"]],
-        "restricted_today": restricted_today,
-        "restricted_now": restricted_now,
-        "scope": plan["scope"],
-        "note": rule["note"],
-        "source": rule["source"],
-        "updated": rule["updated"],
-    }
+def is_official(url):
+    try:
+        host = urlparse(str(url or "")).hostname or ""
+    except ValueError:
+        return False
+    return host == "gov.cn" or host.endswith(".gov.cn")
 
 
 def _is_workday(day):
@@ -149,3 +312,10 @@ def _minutes(value):
         return value.hour * 60 + value.minute
     hour, minute = str(value).split(":")[:2]
     return int(hour) * 60 + int(minute)
+
+
+def _as_date(value):
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None

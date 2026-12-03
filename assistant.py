@@ -56,6 +56,7 @@ from agent.guard import (
 from agent.home_watch import build_home_watch
 from agent.verify import SafeDelta, verify_reply
 from agent.vehicles import VehicleService
+from agent.restrictions import RestrictionService
 from agent import receipt as receipt_mod
 from agent import wording
 from agent import shellguard
@@ -216,6 +217,8 @@ class Assistant:
         )
         # 车辆登记（D107）：网页上填，限行/算路按车牌查；存在空间库里
         self.vehicles = VehicleService(self.clarifier.store)
+        # 限行规则（D109）：内置杭州写库，新城市由模型查官方公告后提议，用户确认才生效
+        self.rules = RestrictionService(self.clarifier.store)
         # 打印文件目录跟着空间走（D68）；没传 print_store 的测试/CLI 落临时目录
         self.print_files_dir = self.space["print_files"]
         # 写操作统一走「提案 → 提交」，带幂等和审计
@@ -289,6 +292,7 @@ class Assistant:
             weather=self.weather,
             amap=self.amap,
             vehicles=self.vehicles,
+            rules=self.rules,
             skills=self.skills,
             subagent_runner=self._run_subagent,
             docs=self.docs,

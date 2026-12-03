@@ -491,6 +491,42 @@ def build(srv):
             raise HTTPException(status_code=404, detail="车辆不存在")
         return {"ok": True, "vehicle": row}
 
+    @router.get("/api/rules")
+    async def api_rules(space: srv.Space = Depends(srv.current_space),
+                        _auth=Depends(srv.require_api_token)):
+        """限行规则（D109）：生效的、待确认的、还没收录的城市。"""
+        service = getattr(space.assistant, "rules", None)
+        if service is None:
+            return {"ok": True, "active": [], "pending": [], "gaps": []}
+        return {
+            "ok": True,
+            "active": await asyncio.to_thread(service.active),
+            "pending": await asyncio.to_thread(service.pending),
+            "gaps": await asyncio.to_thread(service.gaps),
+        }
+
+    @router.post("/api/rules/{rule_id}/confirm")
+    async def api_rule_confirm(rule_id: int,
+                               space: srv.Space = Depends(srv.current_space),
+                               _auth=Depends(srv.require_api_token)):
+        service = getattr(space.assistant, "rules", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="限行规则没启用")
+        row = await asyncio.to_thread(service.confirm, rule_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="规则不存在或已处理")
+        return {"ok": True, "rule": row}
+
+    @router.post("/api/rules/{rule_id}/reject")
+    async def api_rule_reject(rule_id: int,
+                              space: srv.Space = Depends(srv.current_space),
+                              _auth=Depends(srv.require_api_token)):
+        service = getattr(space.assistant, "rules", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="限行规则没启用")
+        await asyncio.to_thread(service.reject, rule_id)
+        return {"ok": True}
+
     return router
 
 
