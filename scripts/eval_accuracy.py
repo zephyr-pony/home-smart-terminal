@@ -306,7 +306,8 @@ case("同义：账号查户号", "宽带账号是多少",
      context_ok=True)
 case("同义：煤气查燃气", "煤气户号是多少",
      setup=lambda a: a.facts.store("燃气", "户号", "87654321"),
-     any_tools=("fact_search", "fact_list"), has=("87654321",))
+     any_tools=("fact_search", "fact_list"), has=("87654321",),
+     context_ok=True)
 
 # ---------- 家居（只读） ----------
 case("家居：查询开关状态", "客厅灯开着吗", tools=("home_query",),
