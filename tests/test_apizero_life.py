@@ -196,6 +196,18 @@ def test_fuel_tool_formats_prices(monkeypatch):
     assert "以当地加油站为准" in text
 
 
+def test_fuel_tool_falls_back_to_change_rate_date(monkeypatch):
+    data = dict(OIL)
+    data["update_date"] = None
+    data["change_rate_as_of"] = "2026-12-04"
+    _fake(monkeypatch, lambda method, payload: _ok(data))
+    execute = get_life_tools(ApiZero("sk_test", city="烟台"))[1]["execute"]
+
+    text = execute()
+
+    assert "数据更新 12月4日" in text
+
+
 def test_medicine_search_then_detail(monkeypatch):
     calls = _fake(monkeypatch, lambda method, data: _ok(
         DRUG_DETAIL if (data or {}).get("id") else DRUG_SEARCH))
@@ -248,14 +260,54 @@ def test_air_quality_history_formats_summary(monkeypatch):
     assert calls[0][2]["month"] == "202611"
 
 
+def test_air_quality_current_month_includes_today(monkeypatch):
+    today = datetime.now()
+    month_code = today.strftime("%Y%m")
+    today_date = today.strftime("%Y-%m-%d")
+    data = {
+        "meta": {"city": "烟台", "month": month_code,
+                 "month_format": "%d年%d月" % (today.year, today.month),
+                 "total_days": 4},
+        "summary": {
+            "aqi_avg": 40,
+            "aqi_avg_level": "优",
+            "best_day": {"date": today_date, "aqi": 36, "level": "优"},
+            "worst_day": {"date": today_date, "aqi": 36, "level": "优"},
+            "days_distribution": {"excellent": 4, "good": 0, "light": 0,
+                                  "medium": 0, "heavy": 0, "severe": 0},
+        },
+        "daily": [{
+            "date": today_date, "aqi": 36, "level": "优",
+            "primary_pollutant": "无",
+            "pollutants": {"pm2_5": 14, "pm10": 40},
+        }],
+    }
+    calls = _fake(monkeypatch, lambda method, payload: _ok(data))
+    execute = get_life_tools(ApiZero("sk_test", city="烟台"))[4]["execute"]
+
+    text = execute()
+
+    assert "（今天）" in text
+    assert "AQI 36（优）" in text
+    assert "PM2.5 14 微克/立方米" in text
+    assert "日值" in text
+    assert calls[0][2]["month"] == month_code
+
+
 def test_month_normalization():
     today = datetime.now()
+    this_month = "%04d%02d" % (today.year, today.month)
+    if today.month > 1:
+        previous = "%04d%02d" % (today.year, today.month - 1)
+    else:
+        previous = "%04d12" % (today.year - 1)
 
+    assert apizero_mod._normalize_month("") == this_month
     assert apizero_mod._normalize_month("2026-11") == "202611"
     assert apizero_mod._normalize_month("202611") == "202611"
     assert apizero_mod._normalize_month("2026年11月") == "202611"
-    assert apizero_mod._normalize_month("本月") == "%04d%02d" % (
-        today.year, today.month)
+    assert apizero_mod._normalize_month("本月") == this_month
+    assert apizero_mod._normalize_month("上个月") == previous
 
     with pytest.raises(ApiZeroError):
         apizero_mod._normalize_month("2099-01")

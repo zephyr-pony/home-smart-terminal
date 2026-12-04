@@ -199,13 +199,13 @@ def _express_com(value, number):
 
 
 def _normalize_month(value):
-    """月份归一成 YYYYMM；空=上个月，也认「本月」「上月」「2026-11」。"""
+    """月份归一成 YYYYMM；空=本月，也认「上月」「2026-11」。"""
     text = str(value or "").strip()
     today = datetime.now()
-    if not text or text in ("上月", "上个月", "last month", "last-month"):
-        year, month = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
-    elif text in ("本月", "这个月", "current", "current month"):
+    if not text or text in ("本月", "这个月", "current", "current month"):
         year, month = today.year, today.month
+    elif text in ("上月", "上个月", "last month", "last-month"):
+        year, month = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
     else:
         year = month = 0
         if len(text) == 6 and text.isdigit():

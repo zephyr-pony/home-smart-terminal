@@ -89,9 +89,9 @@ def get_life_tools(apizero):
         _build(
             name="air_quality_history",
             description=(
-                "查某城市某个月的历史空气质量：月均 AQI、优良天数、最好/最差一天。"
-                "month 传「2026-11」「202611」或「上个月」；不传默认上个月。"
-                "只查历史月度，不查今天实时 AQI；用户问今天空气，如实说没有实时数据。"
+                "查空气质量：某城市某个月的逐日 AQI，包含今天（日值，不是逐小时实时）。"
+                "month 不传默认本月；查上个月传「上个月」。问今天/现在空气质量用这个，"
+                "weather_query 不返回空气质量。回答时说明今天的是日值。"
             ),
             properties={
                 "city": {"type": "string",
@@ -144,8 +144,11 @@ def _fuel_price(apizero, region):
         data = apizero.oil_price(region)
     except ApiZeroError as exc:
         return "没查到：%s" % exc
-    lines = ["%s｜数据更新 %s" % (
-        data.get("province") or region or "本地", _date(data.get("update_date")))]
+    head = data.get("province") or region or "本地"
+    updated = data.get("update_date") or data.get("change_rate_as_of")
+    if updated:
+        head += "｜数据更新 %s" % _date(updated)
+    lines = [head]
     for row in data.get("prices") or []:
         lines.append("%s %s %s" % (
             row.get("name") or "油品", _num(row.get("price")),
@@ -255,10 +258,27 @@ def _air_quality(apizero, city, month):
         return "没查到：%s" % exc
     meta = data.get("meta") or {}
     summary = data.get("summary") or {}
-    lines = ["%s %s：平均 AQI %s（%s），有效 %s 天" % (
-        meta.get("city") or city or "本地", meta.get("month_format") or "",
+    daily = data.get("daily") or []
+    is_current = str(meta.get("month") or "") == datetime.now().strftime("%Y%m")
+    lines = []
+    if is_current:
+        today = _today_row(daily)
+        if today:
+            lines.append("%s %s（今天）：AQI %s（%s），首要污染物 %s%s" % (
+                meta.get("city") or city or "本地",
+                _date(today.get("date")),
+                _num(today.get("aqi")),
+                today.get("level") or "?",
+                today.get("primary_pollutant") or "无",
+                _pollutant_note(today)))
+            lines.append("今天的 AQI 是日值，不是逐小时实时。")
+        else:
+            lines.append("今天的空气质量数据还没出来。")
+    title = "本月至今" if is_current else (meta.get("month_format") or "")
+    lines.append("%s %s：平均 AQI %s（%s），有效 %s 天" % (
+        meta.get("city") or city or "本地", title,
         _num(summary.get("aqi_avg")), summary.get("aqi_avg_level") or "?",
-        meta.get("total_days") or "?")]
+        meta.get("total_days") or "?"))
     dist = summary.get("days_distribution") or {}
     if dist:
         lines.append("优 %s 天、良 %s 天、轻度 %s 天、中度 %s 天、重度 %s 天、严重 %s 天" % (
@@ -272,10 +292,28 @@ def _air_quality(apizero, city, month):
     if worst:
         lines.append("最差 %s（AQI %s，%s）" % (
             _date(worst.get("date")), worst.get("aqi") or "?", worst.get("level") or ""))
-    if summary.get("overall_text"):
+    if not is_current and summary.get("overall_text"):
         lines.append(str(summary["overall_text"]))
     lines.append("数据仅供参考。")
     return "\n".join(lines)
+
+
+def _today_row(daily):
+    today = datetime.now().strftime("%Y-%m-%d")
+    for row in daily:
+        if str(row.get("date")) == today:
+            return row
+    return None
+
+
+def _pollutant_note(row):
+    pollutants = row.get("pollutants") or {}
+    parts = []
+    if pollutants.get("pm2_5") is not None:
+        parts.append("PM2.5 %s 微克/立方米" % _num(pollutants["pm2_5"]))
+    if pollutants.get("pm10") is not None:
+        parts.append("PM10 %s 微克/立方米" % _num(pollutants["pm10"]))
+    return "，%s" % "、".join(parts) if parts else ""
 
 
 def _barcode(apizero, code):
