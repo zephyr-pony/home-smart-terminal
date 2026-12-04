@@ -28,6 +28,25 @@ READ_SIZE = 4096
 # 页头开销也只有 6% 左右（60ms 一页是 14%，省不出更多延迟）。
 PAGE_MS = 120
 
+# 短句 Opus 缓存（D117）：唤醒应答、固定提示这些每次一模一样的句子，没必要每回都
+# 走一遍 edge-tts。只收 ≤ CACHE_MAX_CHARS 的句子，最多留 CACHE_MAX_ITEMS 条；
+# 一条 4 字的话约 30–40KB，上限撑死一两 MB。
+CACHE_MAX_CHARS = 24
+CACHE_MAX_ITEMS = 32
+_phrase_cache = {}
+
+
+def _remember(key, packets):
+    """正常播完才存；超出上限先丢最早的那条（dict 保插入序）。"""
+    _phrase_cache[key] = tuple(packets)
+    while len(_phrase_cache) > CACHE_MAX_ITEMS:
+        _phrase_cache.pop(next(iter(_phrase_cache)))
+
+
+def cached_phrases():
+    """已缓存的短句（测试与排查用）。"""
+    return [key[2] for key in _phrase_cache]
+
 
 def ffmpeg_available():
     """镜像里有没有 ffmpeg（转码要用）。"""
@@ -138,10 +157,22 @@ async def synthesize_opus(text, tts_client, sample_rate=SAMPLE_RATE,
 
     有 `iter_bytes` 就边合成边转（设备链路正常路径）；只有 `synthesize_bytes`
     的老实现/测试替身退回整段——两条路拆包和下发的行为一致。
+
+    **短句存一份 Opus 缓存（D117）**：唤醒应答这类固定短句每次都要走一遍
+    edge-tts（首包 1 秒以上），而内容是固定的。只缓存 ≤ `CACHE_MAX_CHARS` 的句子，
+    正常播完才存；被中途取消（打断/断线）的半截不存。
     """
     text = (text or "").strip()
     if not text:
         return
+    key = None
+    if len(text) <= CACHE_MAX_CHARS:
+        key = (sample_rate, frame_ms, text)
+        cached = _phrase_cache.get(key)
+        if cached:
+            for packet in cached:
+                yield packet
+            return
     if hasattr(tts_client, "iter_bytes"):
         chunks = tts_client.iter_bytes(text)
     else:
@@ -150,6 +181,15 @@ async def synthesize_opus(text, tts_client, sample_rate=SAMPLE_RATE,
             if mp3:
                 yield mp3
         chunks = once()
-    async for packet in _transcode(
-            chunks, sample_rate=sample_rate, frame_ms=frame_ms):
-        yield packet
+    collected = []
+    finished = False
+    try:
+        async for packet in _transcode(
+                chunks, sample_rate=sample_rate, frame_ms=frame_ms):
+            if key is not None:
+                collected.append(packet)
+            yield packet
+        finished = True
+    finally:
+        if finished and key is not None and collected:
+            _remember(key, collected)

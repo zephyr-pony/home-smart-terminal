@@ -8,6 +8,14 @@ import pytest
 from adapters import device_audio, opus_codec
 
 
+@pytest.fixture(autouse=True)
+def _clear_phrase_cache():
+    """短句缓存是模块级的：每个用例从空开始，别让上一个用例的「你好」命中。"""
+    device_audio._phrase_cache.clear()
+    yield
+    device_audio._phrase_cache.clear()
+
+
 def _ogg_page(payload, sequence=0, header_type=0):
     """拼一个最小的 Ogg 页（拆包只看 "OggS" + lacing，不校验 CRC）。"""
     lacing = [len(payload)]
@@ -146,3 +154,59 @@ def test_synthesize_opus_works_with_a_client_that_only_has_synthesize_bytes(
 
     packets = asyncio.run(main())
     assert packets
+
+
+@requires_ffmpeg
+def test_short_phrase_is_reused_from_cache(tmp_path):
+    """D117：固定的短句（唤醒应答）第一次播完就记住，第二次不再找 edge-tts。"""
+    data = _mp3_bytes(tmp_path, seconds=0.3)
+
+    class CountingTTS:
+        def __init__(self):
+            self.calls = 0
+
+        async def iter_bytes(self, text):
+            self.calls += 1
+            yield data
+
+    tts = CountingTTS()
+
+    async def main():
+        first = [p async for p in device_audio.synthesize_opus(
+            "在呢，你说。", tts)]
+        second = [p async for p in device_audio.synthesize_opus(
+            "在呢，你说。", tts)]
+        return first, second
+
+    first, second = asyncio.run(main())
+
+    assert tts.calls == 1
+    assert second == first
+    assert device_audio.cached_phrases() == ["在呢，你说。"]
+
+
+@requires_ffmpeg
+def test_long_text_is_not_cached(tmp_path):
+    """长句不缓存：内容多变，缓存只会白占内存。"""
+    data = _mp3_bytes(tmp_path, seconds=0.3)
+    long_text = "这是一段明显超过二十四个字的回答内容，用来确认它不会被缓存下来。"
+
+    class CountingTTS:
+        def __init__(self):
+            self.calls = 0
+
+        async def iter_bytes(self, text):
+            self.calls += 1
+            yield data
+
+    tts = CountingTTS()
+
+    async def main():
+        for _ in range(2):
+            async for _packet in device_audio.synthesize_opus(long_text, tts):
+                pass
+
+    asyncio.run(main())
+
+    assert tts.calls == 2
+    assert device_audio.cached_phrases() == []

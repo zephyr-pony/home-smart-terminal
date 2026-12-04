@@ -546,6 +546,8 @@ class DeviceSession:
         self._turn = None
         self._idle_task = None
         self._heartbeat_task = None
+        # 后台预热任务（唤醒应答的音频）：连接时起，断开时取消
+        self._warm_tasks = []
         # 最近一次收到设备消息的时刻（心跳用它判断链路是不是闲着）
         self._last_rx = 0.0
         self._closed = False
@@ -578,6 +580,10 @@ class DeviceSession:
             },
         })
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+        # 唤醒应答先合成好（D117）：它是固定的一句（「在呢，你说。」），每次喊唤醒词
+        # 都要现合成一遍，实测首包 1.0–1.3 秒。连接时预热一次，之后从缓存直接发。
+        if self.wake_ack and self._speak_audio is not None:
+            self._warm_tasks.append(asyncio.ensure_future(self._warm_ack()))
         # 设备报了自己会 MCP（features.mcp）：要工具清单，拍照/音量这些就由它在本地做。
         # 不阻塞握手——清单没拿到之前只是没有设备工具，对话照常。
         if (hello.get("features") or {}).get("mcp"):
@@ -1651,8 +1657,22 @@ class DeviceSession:
         except Exception:
             self._closed = True
 
+    async def _warm_ack(self):
+        """把唤醒应答的音频先合成进缓存（只留包，不发）。
+
+        失败就算了：真正播报时还会再合成一次，不能因为预热失败就没声音。
+        """
+        try:
+            async for _packet in self._speak_audio(self.wake_ack):
+                pass
+        except Exception:
+            pass
+
     async def _close(self):
         self._closed = True
+        for task in self._warm_tasks:
+            task.cancel()
+        self._warm_tasks = []
         try:
             await self.websocket.close(code=1002)
         except Exception:
