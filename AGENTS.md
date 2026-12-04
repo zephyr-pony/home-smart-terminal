@@ -42,6 +42,7 @@
 | `adapters/shell_worker.py` | 执行通道：以另一个 uid（容器里 `work`）跑模型的命令与代码，读不到正式库（D86） |
 | `adapters/web.py` | 上网查：DuckDuckGo 搜索 + 抓页面正文，不抓内网（D62） |
 | `adapters/amap.py` | 本地生活：高德 Web 服务（公交线路/站点、地理编码、换乘），超时/缓存/降级（D106） |
+| `adapters/bus_realtime.py` | 实时公交到站：极数本源聚合接口，20 次/日免费额度、站名/到站缓存（D111） |
 | `adapters/doctext.py` | 文档解析：PDF/Word/HTML/图片 → 按页文字；扫描件与整页图走 OCR（D105） |
 | `infra/xiaozhi-server/` | **已停用（2026-11-30）**：原小智侧提醒桥，只留作回退；设备语音已由 `/xiaozhi/*` 接管 |
 | `infra/device-firmware/` | ESP32 固件补丁（待机保连接、开机自连、断线重连、待机看板，D78/D85）：四份 patch + `apply.sh` + 非机密 `sdkconfig.fragment`，不存整棵上游源码 |
@@ -61,7 +62,7 @@
 | `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `api/chat.py` | 会话路由：`/api/ask`、`/api/chat`、`/api/voice`、`/v1/chat/completions`（2026-12-02 从 server.py 搬出） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
-| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `channels`，`__init__.get_all_tools` 聚合 |
+| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `bus` / `channels`，`__init__.get_all_tools` 聚合 |
 | `llm.py` | OpenAI 兼容 `/chat/completions` 客户端（带 tools） |
 | `memory.py` | 记忆库：SQLite FTS5 + 中文逐字空格化检索 |
 | `items.py` | 物品库：SQLite（名称 / 到期日 / 提醒状态，D103 起还存规格、品类、储存方式、处理动作） |
@@ -689,6 +690,12 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
   （别在模型眼前摆三个查不了的工具）。
 - **高德没有实时到站**：只有线路首末班、站点经过线路、换乘方案和**预计耗时**。
   工具描述里写死了「给不了下一班几分钟」，回答里也不许把预计耗时说成到站时间。
+- **实时到站单独接（D111）**：`adapters/bus_realtime.py` + `tools/bus.py` 的
+  `bus_arrival`，数据源是极数本源（apizero.cn）聚合接口，`APIZERO_KEY` 为空就不注册。
+  覆盖 700 多城（烟台实测有市区到站分钟），免费账号 20 次/日，所以站名缓存 24 小时、
+  到站缓存 45 秒、线路缓存 6 小时；超时 6 秒、失败重试一次。它是**第三方聚合、不是
+  公交集团官方**，工具里带「以车辆实际到站为准」，查不到就说查不到，不许拿预计耗时冒充。
+  同名站有多个时返回候选让模型问，别自己挑一个。
 - `adapters/amap.py` 管超时（6 秒）、重试一次、缓存（线路/站点 6 小时、换乘 5 分钟、
   地理编码 30 天）；失败抛 `AmapError`，工具回「没查到：…」，不编路线、不猜站名。
 - 城市与天气同源：优先 facts 的「家 / 所在城市」，`AMAP_CITY` 只兜底；都没有就让模型问。

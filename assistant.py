@@ -15,6 +15,7 @@ from datetime import datetime
 from config import (
     AMAP_CITY,
     AMAP_KEY,
+    APIZERO_KEY,
     CONFIRM_WRITE_ACTIONS,
     DOCS_ENABLED,
     HOT_CONTEXT_ENABLED,
@@ -67,6 +68,7 @@ from agent import subagent as subagent_mod
 from agent import thinking
 from adapters.home import build_home
 from adapters.amap import Amap
+from adapters.bus_realtime import BusRealtime
 from adapters.printer import build_printer, kind_of, pdf_page_count
 from adapters import documents
 from adapters.weather import Weather
@@ -257,6 +259,11 @@ class Assistant:
         self.amap = Amap(
             AMAP_KEY, city=AMAP_CITY, city_lookup=self._home_city,
         )
+        # 实时公交到站（D111）：第三方聚合；没 Key 就不注册工具。
+        # 城市同样走 facts 的「家 / 所在城市」，AMAP_CITY 只作兜底。
+        self.bus = BusRealtime(
+            APIZERO_KEY, city=AMAP_CITY, city_lookup=self._home_city,
+        )
         # 打印（D61）：Linux CUPS 队列；没装 lp/lpstat 时 available=False，
         # 工具不注册，上传入口也会如实说不可用。
         self.printer = printer if printer is not None else build_printer(
@@ -291,6 +298,7 @@ class Assistant:
             home=self.home,
             weather=self.weather,
             amap=self.amap,
+            bus=self.bus,
             vehicles=self.vehicles,
             rules=self.rules,
             skills=self.skills,

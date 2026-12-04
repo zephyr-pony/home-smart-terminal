@@ -266,6 +266,9 @@ WEATHER_LON = _get("WEATHER_LON", "")
 # 城市优先取 facts 的「家 / 所在城市」，这里只作兜底。
 AMAP_KEY = _get("AMAP_KEY", "")
 AMAP_CITY = _get("AMAP_CITY", "")
+# 实时公交到站（D111）：极数本源聚合接口，免费账号 20 次/日；空 = 不注册工具。
+# 第三方数据，不是公交集团官方；工具里带缓存、超时和降级，答案以车辆实际到站为准。
+APIZERO_KEY = _get("APIZERO_KEY", "").strip()
 
 # ---- 热点上下文（D58）----
 # 会话开始时把画像、常用事实、最近记忆注入 system prompt，会话内不变（冻结快照）。

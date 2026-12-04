@@ -8,6 +8,7 @@
 from agent import lunar as lunar_mod
 from memory import Memory
 
+from .bus import get_bus_tools
 from .channels import (get_agent_tool, get_capability_tools, get_file_tools,
                        get_skill_tools, get_thinking_tool)
 from .docs import get_doc_tools
@@ -28,14 +29,14 @@ __all__ = [
     "get_family_search_tool", "get_time_tool", "get_calc_tool",
     "get_lunar_tool", "get_weather_tool", "get_home_tools", "get_camera_tool",
     "get_local_tools", "get_rule_tools", "get_file_tools", "get_capability_tools", "get_skill_tools",
-    "get_agent_tool", "get_thinking_tool", "get_printer_tool",
+    "get_agent_tool", "get_thinking_tool", "get_printer_tool", "get_bus_tools",
 ]
 
 
 def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
                   tasks=None, facts=None, home=None, weather=None, amap=None,
                   vehicles=None, rules=None, skills=None, subagent_runner=None,
-                  docs=None):
+                  docs=None, bus=None):
     """聚合全部工具（memory + 日期 + items + 实体 + 任务 + 事实 + 设备 + 天气）。
 
     skills 是装好的技能（D89），subagent_runner 是只读子任务的入口；两者都由
@@ -69,6 +70,8 @@ def get_all_tools(memory: Memory, items=None, proposals=None, entities=None,
     # 限行规则提案不依赖高德 Key：规则库在本地，查证用 web 工具
     if rules is not None:
         tools += get_rule_tools(rules)
+    # 实时公交到站（D111）：第三方聚合，没配 APIZERO_KEY 时 get_bus_tools 返回空
+    tools += get_bus_tools(bus)
     # 摄像头只在带摄像头的终端上可用；assistant 会按入口决定给不给模型看这个 schema
     tools.append(get_camera_tool())
     # 文件读写同样只在带附件的那一轮露出来

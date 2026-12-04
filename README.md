@@ -492,6 +492,7 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `WEATHER_API_KEY` | 空 | 可选，和风 API KEY（不是 JWT） |
 | `AMAP_KEY` | 空 | 高德 Web 服务 Key（个人认证即可）；留空则不注册公交/换乘工具。注意高德没有实时到站 |
 | `AMAP_CITY` | 空 | 兜底城市；平时优先用 facts 里的「家 / 所在城市」，不用改这里 |
+| `APIZERO_KEY` | 空 | 极数本源实时公交 Key（免费 20 次/日）；留空则不注册 `bus_arrival`。第三方聚合，不是公交集团官方 |
 | `HOT_CONTEXT_ENABLED` | `1` | 会话开始时把画像/常用事实/最近记忆注入 system prompt（冻结快照） |
 | `HOT_CONTEXT_MAX_CHARS` | `900` | 热点上下文总字符预算，超了按 画像 > 常用事实 > 最近记忆 截断 |
 | `HOT_CONTEXT_FACTS` | `6` | 常用事实最多注入几条 |
