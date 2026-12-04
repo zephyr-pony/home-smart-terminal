@@ -1440,6 +1440,65 @@ html, body {
     }
   }
 
+  // ---- 语音按需（D115）----
+  // 以前 /api/chat 每次都把整段语音合成完才回包，网页每轮白等 2 秒，而只有点了
+  // 🔊 才播放。现在文字先显示，点播放时才取 mp3。
+  // iOS Safari 只允许在用户手势里启动播放，所以点了以后先拿一段极短静音「解锁」
+  // 同一个 Audio 元素，等 mp3 到了再换 src——这样异步取回来的语音也能播。
+  var SILENT_WAV = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
+
+  function playAudioSrc(src) {
+    try {
+      var a = new Audio(src);
+      a.play().catch(function() {});
+      return a;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function attachPlayButton(bubble, text, audio) {
+    var btn = document.createElement('button');
+    btn.className = 'play-btn';
+    btn.textContent = '🔊 播放';
+    var loaded = audio || null;   // 服务端已经带过来（提醒、want_audio 的调用方）
+    var objectUrl = null;
+    var pending = false;
+    var player = null;
+
+    btn.addEventListener('click', function() {
+      if (loaded) { playAudioSrc('data:audio/mp3;base64,' + loaded); return; }
+      if (objectUrl) { playAudioSrc(objectUrl); return; }
+      if (pending) return;
+      pending = true;
+      btn.textContent = '⏳ 合成中';
+      // 手势内先解锁播放权限：静音源放一下，同一个元素后面就能播真语音
+      player = playAudioSrc(SILENT_WAV);
+      fetch('/api/tts', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ text: text })
+      })
+      .then(function(r) {
+        if (!r.ok) throw new Error(String(r.status));
+        return r.blob();
+      })
+      .then(function(blob) {
+        objectUrl = URL.createObjectURL(blob);
+        if (player) { player.src = objectUrl; player.play().catch(function() {}); }
+        else { playAudioSrc(objectUrl); }
+        btn.textContent = '🔊 播放';
+      })
+      .catch(function() {
+        btn.textContent = '🔊 重试';
+      })
+      .finally(function() { pending = false; });
+    });
+
+    bubble.appendChild(document.createElement('br'));
+    bubble.appendChild(btn);
+  }
+
   function addMsg(text, type, audio, opts) {
     // type: 'user' | 'bot' | 'error'
     // opts: { persist: false } 临时消息不入库；{ reminder: true } 标记为通知原文
@@ -1451,17 +1510,8 @@ html, body {
     bubble.className = 'bubble';
     bubble.innerHTML = renderMarkdown(text);
 
-    if (audio) {
-      var btn = document.createElement('button');
-      btn.className = 'play-btn';
-      btn.textContent = '🔊 播放';
-      btn.addEventListener('click', function() {
-        // Must create Audio in user-gesture context for iOS Safari
-        var a = new Audio('data:audio/mp3;base64,' + audio);
-        a.play().catch(function() {});
-      });
-      bubble.appendChild(document.createElement('br'));
-      bubble.appendChild(btn);
+    if (type === 'bot' && !opts.noPlay) {
+      attachPlayButton(bubble, text, audio);
     }
 
     row.appendChild(bubble);
@@ -1484,7 +1534,7 @@ html, body {
   }
 
   function renderWelcome() {
-    addMsg(WELCOME_TEXT, 'bot', null, { persist: false });
+    addMsg(WELCOME_TEXT, 'bot', null, { persist: false, noPlay: true });
   }
 
   function addTyping() {

@@ -3,6 +3,7 @@ import json
 import logging
 import time
 import wave
+from base64 import b64decode
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -138,7 +139,8 @@ def test_voice_rejects_overlong_wav_before_stt(monkeypatch):
     assert response.status_code in (400, 413, 503)
 
 
-def test_chat_survives_tts_failure(monkeypatch):
+def test_chat_does_not_synthesize_audio_by_default(monkeypatch):
+    """D115：文字先回，语音按需合成——默认不再等 TTS。"""
     monkeypatch.setattr(server, "API_TOKEN", "secret")
     monkeypatch.setattr(server, "assistant", FakeAssistant())
     monkeypatch.setattr(server, "tts", FailingTTS())
@@ -150,7 +152,22 @@ def test_chat_survives_tts_failure(monkeypatch):
     )
     assert response.status_code == 200
     assert response.json()["reply"] == "你好"
+    # FailingTTS 会抛异常：没合成就说明默认这条路根本没走
     assert response.json()["audio"] == ""
+
+
+def test_chat_can_still_return_audio_when_asked(monkeypatch):
+    monkeypatch.setattr(server, "API_TOKEN", "secret")
+    monkeypatch.setattr(server, "assistant", FakeAssistant())
+    monkeypatch.setattr(server, "tts", FakeTTS())
+    client = TestClient(server.app)
+    response = client.post(
+        "/api/chat",
+        headers={"Authorization": "Bearer secret"},
+        json={"text": "你好", "want_audio": True},
+    )
+    assert response.status_code == 200
+    assert b64decode(response.json()["audio"]) == b"audio"
 
 
 def test_reminder_text_formatting():

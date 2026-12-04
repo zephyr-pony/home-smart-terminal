@@ -1315,6 +1315,9 @@ class ChatRequest(BaseModel):
     item_id: Optional[int] = Field(default=None, ge=0)
     # 网页里先上传的待打印文件（D61）；只在这一轮生效
     file_id: Optional[str] = Field(default=None, max_length=64)
+    # 要不要顺带合成语音（D115）：默认不合成，文字先回，点播放再走 /api/tts。
+    # 以前无条件合成，每轮白等 2 秒，而网页只有用户点 🔊 才播放。
+    want_audio: bool = False
 
 
 # 延期候选：前端只传 preset，日期口径和语音里的「明天/三天后/下周一」共用一套解析

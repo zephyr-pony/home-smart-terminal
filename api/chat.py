@@ -209,7 +209,10 @@ def build(srv):
             "summary": result.get("summary", ""),
             "memories": srv._slim_memories(result.get("memories", [])),
             "text": req.text,
-            "audio": await srv._synthesize(result.get("reply", "")),
+            # 语音按需（D115）：合成要 1-2 秒，而网页只有点播放才听。要语音的调用方
+            # 显式传 want_audio，或者自己走 /api/tts。
+            "audio": (await srv._synthesize(result.get("reply", "")))
+            if req.want_audio else "",
             "used_tools": result.get("used_tools", []),
             "domain": result.get("domain", "chat"),
             "action": result.get("action", "chat"),
