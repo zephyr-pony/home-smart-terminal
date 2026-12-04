@@ -21,6 +21,8 @@ ARRIVAL_TTL = 45
 LINE_TTL = 6 * 3600
 CACHE_MAX = 256
 
+FALLBACK_HINT = "可以先用 web_search 查公开信息；查不到就如实说没查到。"
+
 
 class BusError(RuntimeError):
     """实时公交查询失败；消息直接给用户/模型看。"""
@@ -175,7 +177,8 @@ class BusRealtime:
                 last_error = str(exc)[:80]
                 continue
         if body is None:
-            raise BusError("实时公交接口连不上：%s" % (last_error or "网络错误"))
+            raise BusError("实时公交接口连不上：%s。%s" % (
+                last_error or "网络错误", FALLBACK_HINT))
         if body.get("code") != 0:
             raise BusError(_error_text(body))
 
@@ -218,11 +221,13 @@ def _error_text(body):
     """把上游错误码翻成用户能听懂的话；不返回原始报文（可能带内部信息）。"""
     code = body.get("code")
     if code == 4031:
-        return "实时公交接口还没开通：去 apizero.cn 的接口页点「开通接口」（免费）。"
+        return "实时公交接口还没开通：去 apizero.cn 的接口页点「开通接口」（免费）。%s" % (
+            FALLBACK_HINT)
     if code in (4011, 4015):
-        return "实时公交的 API Key 无效，检查 .env 里的 APIZERO_KEY。"
+        return "实时公交的 API Key 无效，检查 .env 里的 APIZERO_KEY。%s" % FALLBACK_HINT
     if code in (4029, 4030):
-        return "实时公交今天额度用完了或查得太频繁，缓一会儿再试。"
+        return "实时公交今天额度用完了或查得太频繁，缓一会儿再试。%s" % FALLBACK_HINT
     if code == 4040:
-        return "实时公交接口已下线。"
-    return "实时公交查询失败：%s" % (body.get("msg") or "未知原因")
+        return "实时公交接口已下线。%s" % FALLBACK_HINT
+    return "实时公交查询失败：%s。%s" % (
+        body.get("msg") or "未知原因", FALLBACK_HINT)

@@ -123,6 +123,7 @@ def test_not_activated_key_has_a_clear_message(monkeypatch):
     with pytest.raises(BusError) as exc:
         bus.arrivals("南大街鑫荟金行")
     assert "开通接口" in str(exc.value)
+    assert "web_search" in str(exc.value)
 
 
 def test_line_filter_keeps_exact_line_only(monkeypatch):

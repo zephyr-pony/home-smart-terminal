@@ -184,6 +184,17 @@ def test_express_without_company_asks(monkeypatch):
     assert "哪家快递" in text
 
 
+def test_express_unsupported_company_points_to_web_search(monkeypatch):
+    calls = _fake(monkeypatch, lambda method, data: _ok(EXPRESS))
+    execute = get_life_tools(ApiZero("sk_test", city="烟台"))[0]["execute"]
+
+    text = execute(number="1234567890", company="韵达")
+
+    assert "web_search" in text
+    assert "韵达" in text
+    assert calls == []
+
+
 def test_express_phone_alone_is_rejected(monkeypatch):
     calls = _fake(monkeypatch, lambda method, data: _ok(EXPRESS))
     execute = get_life_tools(ApiZero("sk_test", city="烟台"))[0]["execute"]
@@ -352,6 +363,7 @@ def test_not_activated_message(monkeypatch):
     with pytest.raises(ApiZeroError) as exc:
         apizero.oil_price("山东")
     assert "开通接口" in str(exc.value)
+    assert "web_search" in str(exc.value)
 
 
 def test_tools_not_registered_without_key():

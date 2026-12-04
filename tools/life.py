@@ -14,6 +14,13 @@ MEDICINE_NOTE = "仅供参考，不能替代医生/药师；以药盒说明书�
 TYPHOON_NOTE = "以气象台最新预报为准。"
 PRICE_NOTE = "参考价，以当地加油站为准。"
 
+# 免费版不支持、且没有在本项目里接 PRO 的承运商；命中就直接退让到 web_search。
+_UNSUPPORTED_COM = {
+    "韵达": "yunda", "韵达快递": "yunda", "yunda": "yunda",
+    "京东": "jd", "京东物流": "jd", "jd": "jd",
+    "ems": "ems", "邮政": "ems", "邮政ems": "ems", "中国邮政": "ems",
+}
+
 
 def get_life_tools(apizero):
     """没配 Key 时返回空列表：别在模型眼前摆一堆查不了的工具。"""
@@ -24,9 +31,9 @@ def get_life_tools(apizero):
             name="express_track",
             description=(
                 "查快递到哪了：给单号和快递公司（顺丰/圆通/中通/申通/百世/极兔）。"
-                "顺丰、中通可能还要手机号后 4 位。只支持这六家；韵达、京东、EMS 查不了，"
-                "如实说，别猜。只按单号查，不能按手机号查所有快递；phone 只是核验字段。"
-                "单号只用于这次查询，返回里也只显示后四位。"
+                "顺丰、中通可能还要手机号后 4 位。只支持这六家；韵达、京东、EMS 免费版"
+                "查不了，可以用 web_search 查，查不到就如实说。只按单号查，不能按手机号"
+                "查所有快递；phone 只是核验字段。单号只用于这次查询，返回里也只显示后四位。"
             ),
             properties={
                 "number": {"type": "string",
@@ -123,6 +130,10 @@ def get_life_tools(apizero):
 
 
 def _express_track(apizero, number, company, phone):
+    company_text = str(company or "").strip().lower()
+    if company_text in _UNSUPPORTED_COM:
+        return ("%s免费版查不了（要付费 PRO）。可以先用 web_search 查一下单号状态；"
+                "查不到就如实说没查到。" % str(company).strip())
     if not str(number or "").strip():
         if str(phone or "").strip():
             return ("只按单号查；手机号后 4 位只是顺丰/中通/极兔的核验，"

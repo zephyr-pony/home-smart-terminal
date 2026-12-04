@@ -25,6 +25,8 @@ TYPHOON_TTL = 10 * 60
 AIR_TTL = 6 * 3600
 BARCODE_TTL = 7 * 24 * 3600
 
+FALLBACK_HINT = "可以先用 web_search 查公开信息；查不到就如实说没查到。"
+
 _COM_ALIASES = {
     "顺丰": "sf", "顺丰速运": "sf", "顺丰快递": "sf", "sf": "sf",
     "圆通": "yto", "圆通速递": "yto", "圆通快递": "yto", "yto": "yto",
@@ -166,7 +168,8 @@ class ApiZero:
                 last_error = str(exc)[:80]
                 continue
         if body is None:
-            raise ApiZeroError("%s接口连不上：%s" % (label, last_error or "网络错误"))
+            raise ApiZeroError("%s接口连不上：%s。%s" % (
+                label, last_error or "网络错误", FALLBACK_HINT))
         if body.get("code") != 0:
             raise ApiZeroError(_error_text(body, label))
 
@@ -234,19 +237,21 @@ def _error_text(body, label):
     """把上游错误码翻成用户能听懂的话；不返回原始报文。"""
     code = body.get("code")
     if code == 4031:
-        return "「%s」还没开通：去 apizero.cn 的接口页点「开通接口」（免费）。" % label
+        return "「%s」还没开通：去 apizero.cn 的接口页点「开通接口」（免费）。%s" % (
+            label, FALLBACK_HINT)
     if code in (4011, 4013, 4014, 4015):
-        return "极数本源的 API Key 无效或被限制，检查 .env 里的 APIZERO_KEY。"
+        return "极数本源的 API Key 无效或被限制，检查 .env 里的 APIZERO_KEY。%s" % (
+            FALLBACK_HINT)
     if code == 4029:
         return "查得太快了，等一秒再试。"
     if code == 4030:
-        return "「%s」今天的免费额度用完了，明天再试。" % label
+        return "「%s」今天的免费额度用完了，明天再试。%s" % (label, FALLBACK_HINT)
     if code == 4022:
-        return "极数本源余额不足。"
+        return "极数本源余额不足。%s" % FALLBACK_HINT
     if code in (4040, 4041):
-        return "这个接口已下线或不存在。"
+        return "这个接口已下线或不存在。%s" % FALLBACK_HINT
     if code in (5000, 5020, 5021, 5030):
-        return "上游暂时不可用，稍后再试。"
+        return "上游暂时不可用，稍后再试。%s" % FALLBACK_HINT
     if code == 4000:
         return "参数不对：%s" % (body.get("msg") or "检查一下再试")
     return "查询失败：%s" % (body.get("msg") or "未知原因")
