@@ -981,6 +981,10 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
   比门锁本体掉得快，正常时不占字。门状态只在事件时上报，`unknown` 时如实显示「未知」，
   不要编「已上锁」。
 - 聊天记录存本机 `localStorage`（`hst_chat_history`，最多 120 条），启动时还原；报错提示和欢迎语不入库，语音播放按钮不持久化。要做多设备同步再考虑落到服务端表。
+- **回复先出字、语音按需（D115）**：`/api/chat` 默认不合成语音（`want_audio=False`，
+  `audio` 为空），页面点 🔊 才去 `POST /api/tts`。别把它改回「每次先合成再返回」——
+  实测每轮白等 2 秒，而多数人不点播放。iOS 上要先在点击手势里用一段极短静音解锁同一个
+  `Audio` 元素，再换 `src`，否则异步拿到的 mp3 会被拦（`attachPlayButton`）。
 - 聊天、统计、列表、配置共用同一套 API；不要在前端重复业务逻辑。
 - 列表/统计走只读 API；任务完成/取消走 tasks，删除仍走确认。
 - 系统配置只允许白名单字段写 `.env`，密钥绝不返回前端；保存后提示重启生效。
@@ -1037,6 +1041,7 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 
 - 缺少 `.env` 时 `LLM()` 会在启动阶段抛 `RuntimeError`；import 模块本身不受影响，pytest 收集也不会失败。
 - LLM 请求莫名变慢（65 s 级）先看 `LLM_PROXY`：设了 `NO_PROXY` 环境变量的机器上，requests 会跳过 Windows 注册表里的系统代理，变成裸连远端；本机走代理可能只要几秒。现在的策略是**先直连、连不上才走 `LLM_PROXY`**（并记住 5 分钟），配了代理也不会拖慢正常直连。
+- 线上模型是 `deepseek/deepseek-v4.1-flash-ultrafast`（D116）：同一网关下带工具首字 1.84 s，`flash` 是 2.66 s，两次评测都 45/45。`flash-fast` 实测比基线还慢（4.7 s/条），别拿它当「快档」。换模型前后各跑一次 `scripts/eval_accuracy.py` 再定，别按单次数字。
 - `stt.py` 内部才 `import funasr`，导入模块本身不会加载模型。
 - `TTS` 的私有事件循环刻意不关闭（Windows Proactor 下 close 会产生告警）。
 - agent loop 通过 `self.llm.chat_with_tools(...)` 调用 LLM，测试注入一个带同名方法的假实现即可。
