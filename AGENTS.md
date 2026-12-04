@@ -1071,5 +1071,9 @@ DEPLOY_LOCK=…/deploy.lock bash scripts/deploy_server.sh`（2026-12-02 把历�
 root 文件 chown 回 xiaoma 之后就这么跑）。
 健康检查通过后它**顺手跑一遍准确率评测**（约 4 分钟，`--no-eval` 跳过），结果和上一份
 一样就不留、有变化才存 `data/eval/`；评测失败只告警，不回滚已部署的服务。
+**只改 `.env` 不会被部署脚本重启**：它看的是 git 差异，而 `.env` 不在版本库里，所以会判成
+「只有文档/测试变了，不重建、不重启」。改完配置要自己
+`docker compose up -d --force-recreate xiaoma`，再用 `docker exec xiaoma printenv LLM_MODEL`
+核对（2026-12-04 换模型时踩到过一次）。
 
 只在被明确要求时创建 commit。
