@@ -25,7 +25,8 @@ def get_life_tools(apizero):
             description=(
                 "查快递到哪了：给单号和快递公司（顺丰/圆通/中通/申通/百世/极兔）。"
                 "顺丰、中通可能还要手机号后 4 位。只支持这六家；韵达、京东、EMS 查不了，"
-                "如实说，别猜。单号只用于这次查询，返回里也只显示后四位。"
+                "如实说，别猜。只按单号查，不能按手机号查所有快递；phone 只是核验字段。"
+                "单号只用于这次查询，返回里也只显示后四位。"
             ),
             properties={
                 "number": {"type": "string",
@@ -36,7 +37,7 @@ def get_life_tools(apizero):
                           "description": "手机号后 4 位；顺丰/中通有时需要"},
             },
             required=["number"],
-            execute=lambda number, company="", phone="": _express_track(
+            execute=lambda number="", company="", phone="": _express_track(
                 apizero, number, company, phone),
         ),
         _build(
@@ -122,6 +123,11 @@ def get_life_tools(apizero):
 
 
 def _express_track(apizero, number, company, phone):
+    if not str(number or "").strip():
+        if str(phone or "").strip():
+            return ("只按单号查；手机号后 4 位只是顺丰/中通/极兔的核验，"
+                    "不能按手机号查所有快递。把单号发我。")
+        return "要查哪个快递单号？"
     try:
         data = apizero.express(number, com=company, phone=phone)
     except ApiZeroError as exc:

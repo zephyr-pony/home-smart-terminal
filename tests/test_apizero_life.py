@@ -184,6 +184,16 @@ def test_express_without_company_asks(monkeypatch):
     assert "哪家快递" in text
 
 
+def test_express_phone_alone_is_rejected(monkeypatch):
+    calls = _fake(monkeypatch, lambda method, data: _ok(EXPRESS))
+    execute = get_life_tools(ApiZero("sk_test", city="烟台"))[0]["execute"]
+
+    text = execute(phone="1234")
+
+    assert "只按单号查" in text
+    assert calls == []
+
+
 def test_fuel_tool_formats_prices(monkeypatch):
     _fake(monkeypatch, lambda method, data: _ok(OIL))
     execute = get_life_tools(ApiZero("sk_test", city="烟台"))[1]["execute"]
