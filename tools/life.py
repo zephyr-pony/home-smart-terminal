@@ -56,6 +56,7 @@ def get_life_tools(apizero):
             name="medicine_info",
             description=(
                 "查药品说明书：先按药名搜，拿到 id 后再查用法用量、禁忌等详情。"
+                "只复述工具返回的说明书内容；工具没给的剂量、禁忌、注意事项，不要凭印象补。"
                 "药品说明书是参考，不能替代医生/药师；回答时带「以药盒说明书/医嘱为准」。"
                 "免费额度只有 5 次/日，用户只问「治什么」时用搜索结果就够，别急着查详情。"
             ),
@@ -179,7 +180,8 @@ def _medicine_info(apizero, name, drug_id):
             lines.append("  适应症：%s" % _clip(row["indications"], 200))
     if len(rows) > 5:
         lines.append("……还有 %d 条" % (len(rows) - 5))
-    lines.append("要看用法用量/禁忌，用上面的 id 再查。%s" % MEDICINE_NOTE)
+    lines.append("以上只是适应症摘要；剂量、禁忌、注意事项要按 id 查详情，别凭印象补。%s"
+                 % MEDICINE_NOTE)
     return "\n".join(lines)
 
 

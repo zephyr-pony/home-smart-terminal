@@ -204,6 +204,7 @@ def test_medicine_search_then_detail(monkeypatch):
     text = execute(name="布洛芬")
     assert "布洛芬缓释胶囊" in text
     assert "sms1" in text
+    assert "别凭印象补" in text
     assert "以药盒说明书和医嘱为准" in text
 
     detail = execute(id="sms1")
