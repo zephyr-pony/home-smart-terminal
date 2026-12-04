@@ -1045,7 +1045,7 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
 
 - 缺少 `.env` 时 `LLM()` 会在启动阶段抛 `RuntimeError`；import 模块本身不受影响，pytest 收集也不会失败。
 - LLM 请求莫名变慢（65 s 级）先看 `LLM_PROXY`：设了 `NO_PROXY` 环境变量的机器上，requests 会跳过 Windows 注册表里的系统代理，变成裸连远端；本机走代理可能只要几秒。现在的策略是**先直连、连不上才走 `LLM_PROXY`**（并记住 5 分钟），配了代理也不会拖慢正常直连。
-- 线上模型是 `deepseek/deepseek-v4.1-flash-ultrafast`（D116）：同一网关下带工具首字 1.84 s，`flash` 是 2.66 s，两次评测都 45/45。`flash-fast` 实测比基线还慢（4.7 s/条），别拿它当「快档」。换模型前后各跑一次 `scripts/eval_accuracy.py` 再定，别按单次数字。
+- 线上模型是 `deepseek/deepseek-v4.1-flash`（D118 回退：ultrafast 单价 2.40/9.60 是它的 16 倍，只换 0.8 s，不值）。`flash-fast` 实测不比它快（4.7 s/条），也别用。想压延迟只走不花钱的路：网页不等 TTS、短句音频缓存、少一轮工具调用。换模型前后各跑一次 `scripts/eval_accuracy.py`，并先按官网单价乘真实用量算钱（`GET /api/usage` 能看 token 结构）。
 - `stt.py` 内部才 `import funasr`，导入模块本身不会加载模型。
 - `TTS` 的私有事件循环刻意不关闭（Windows Proactor 下 close 会产生告警）。
 - agent loop 通过 `self.llm.chat_with_tools(...)` 调用 LLM，测试注入一个带同名方法的假实现即可。
