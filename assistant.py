@@ -255,14 +255,16 @@ class Assistant:
             city_lookup=self._home_city,
         )
         # 本地生活（D106）：公交线路/站点、换乘；没 Key 就不注册工具。
-        # 城市与天气同源（facts 里的「家 / 所在城市」），配置的 AMAP_CITY 只作兜底。
+        # 城市与天气同源（facts 里的「家 / 所在城市」），AMAP_CITY / WEATHER_CITY 只作兜底。
         self.amap = Amap(
-            AMAP_KEY, city=AMAP_CITY, city_lookup=self._home_city,
+            AMAP_KEY, city=AMAP_CITY or WEATHER_CITY,
+            city_lookup=self._home_city,
         )
         # 实时公交到站（D111）：第三方聚合；没 Key 就不注册工具。
-        # 城市同样走 facts 的「家 / 所在城市」，AMAP_CITY 只作兜底。
+        # 城市同样走 facts 的「家 / 所在城市」，配置只作兜底。
         self.bus = BusRealtime(
-            APIZERO_KEY, city=AMAP_CITY, city_lookup=self._home_city,
+            APIZERO_KEY, city=AMAP_CITY or WEATHER_CITY,
+            city_lookup=self._home_city,
         )
         # 打印（D61）：Linux CUPS 队列；没装 lp/lpstat 时 available=False，
         # 工具不注册，上传入口也会如实说不可用。
