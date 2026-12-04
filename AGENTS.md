@@ -43,6 +43,7 @@
 | `adapters/web.py` | 上网查：DuckDuckGo 搜索 + 抓页面正文，不抓内网（D62） |
 | `adapters/amap.py` | 本地生活：高德 Web 服务（公交线路/站点、地理编码、换乘），超时/缓存/降级（D106） |
 | `adapters/bus_realtime.py` | 实时公交到站：极数本源聚合接口，20 次/日免费额度、站名/到站缓存（D111） |
+| `adapters/apizero.py` | 生活数据：极数本源快递/油价/药品/台风/空气/条码，统一鉴权、超时、缓存、错误口径（D112） |
 | `adapters/doctext.py` | 文档解析：PDF/Word/HTML/图片 → 按页文字；扫描件与整页图走 OCR（D105） |
 | `infra/xiaozhi-server/` | **已停用（2026-11-30）**：原小智侧提醒桥，只留作回退；设备语音已由 `/xiaozhi/*` 接管 |
 | `infra/device-firmware/` | ESP32 固件补丁（待机保连接、开机自连、断线重连、待机看板，D78/D85）：四份 patch + `apply.sh` + 非机密 `sdkconfig.fragment`，不存整棵上游源码 |
@@ -62,7 +63,7 @@
 | `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `api/chat.py` | 会话路由：`/api/ask`、`/api/chat`、`/api/voice`、`/v1/chat/completions`（2026-12-02 从 server.py 搬出） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
-| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `bus` / `channels`，`__init__.get_all_tools` 聚合 |
+| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `bus` / `life` / `channels`，`__init__.get_all_tools` 聚合 |
 | `llm.py` | OpenAI 兼容 `/chat/completions` 客户端（带 tools） |
 | `memory.py` | 记忆库：SQLite FTS5 + 中文逐字空格化检索 |
 | `items.py` | 物品库：SQLite（名称 / 到期日 / 提醒状态，D103 起还存规格、品类、储存方式、处理动作） |
@@ -696,6 +697,15 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
   到站缓存 45 秒、线路缓存 6 小时；超时 6 秒、失败重试一次。它是**第三方聚合、不是
   公交集团官方**，工具里带「以车辆实际到站为准」，查不到就说查不到，不许拿预计耗时冒充。
   同名站有多个时返回候选让模型问，别自己挑一个。
+- **生活数据（D112，2026-12-04）**：`adapters/apizero.py` + `tools/life.py` 六个工具
+  （`express_track` / `fuel_price` / `medicine_info` / `typhoon_track` /
+  `air_quality_history` / `barcode_lookup`），同一个 `APIZERO_KEY`。**每个接口要单独在
+  接口页点「开通接口」**（免费），没开通回 4031。额度：多数 20 次/日，台风 50 次/日，
+  药品只有 5 次/日；缓存按数据分：快递 10 分钟、油价 6 小时、药品 7 天、台风 10 分钟、
+  空气 6 小时、条码 7 天。快递只支持顺丰/圆通/中通/申通/百世/极兔（韵达/京东/EMS
+  和自动识别是付费 PRO，不接），单号在输出里只留后四位；药品必须带「以药盒说明书/
+  医嘱为准」，台风带「以气象台最新预报为准」，油价带「以当地加油站为准」。空气只查
+  历史月度，不查今天实时 AQI。都是第三方聚合，查不到如实说，不编。
 - `adapters/amap.py` 管超时（6 秒）、重试一次、缓存（线路/站点 6 小时、换乘 5 分钟、
   地理编码 30 天）；失败抛 `AmapError`，工具回「没查到：…」，不编路线、不猜站名。
 - 城市与天气同源：优先 facts 的「家 / 所在城市」，`AMAP_CITY` / `WEATHER_CITY` 只兜底；

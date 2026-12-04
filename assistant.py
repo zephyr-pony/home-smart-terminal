@@ -68,6 +68,7 @@ from agent import subagent as subagent_mod
 from agent import thinking
 from adapters.home import build_home
 from adapters.amap import Amap
+from adapters.apizero import ApiZero
 from adapters.bus_realtime import BusRealtime
 from adapters.printer import build_printer, kind_of, pdf_page_count
 from adapters import documents
@@ -266,6 +267,11 @@ class Assistant:
             APIZERO_KEY, city=AMAP_CITY or WEATHER_CITY,
             city_lookup=self._home_city,
         )
+        # 生活数据（D112）：快递/油价/药品/台风/空气/条码；同一个 Key，没配就不注册。
+        self.apizero = ApiZero(
+            APIZERO_KEY, city=AMAP_CITY or WEATHER_CITY,
+            city_lookup=self._home_city,
+        )
         # 打印（D61）：Linux CUPS 队列；没装 lp/lpstat 时 available=False，
         # 工具不注册，上传入口也会如实说不可用。
         self.printer = printer if printer is not None else build_printer(
@@ -301,6 +307,7 @@ class Assistant:
             weather=self.weather,
             amap=self.amap,
             bus=self.bus,
+            apizero=self.apizero,
             vehicles=self.vehicles,
             rules=self.rules,
             skills=self.skills,
