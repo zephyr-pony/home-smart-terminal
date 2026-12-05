@@ -446,7 +446,7 @@ case("周期：没说几点要追问", "每天提醒我吃药",
      check=lambda a, r: (a.tasks.count() == 0, "没说几点却落库了"))
 
 
-def run(only=None, json_path=None, baseline=None):
+def run(only=None, json_path=None, baseline=None, auto_confirm=False):
     timings = []
     records = []
     started_at = datetime.now().isoformat(timespec="seconds")
@@ -467,6 +467,13 @@ def run(only=None, json_path=None, baseline=None):
                 item["text"], "eval", device_camera=item["device_camera"],
                 task_id=bound_task,
             )
+            # 弱模型模式（CONFIRM_WRITE_ACTIONS=1）下，写入会先反问「确认吗」。
+            # --auto-confirm 在这里替用户回一句「确认」，让评测看的是
+            # 「确认之后有没有真的落库」，而不是把反问本身算成失败。
+            # type="confirm" 的用例（删除/打印）本来就是测反问的，不自动确认。
+            if (auto_confirm and result.get("type") == "confirm"
+                    and item["type"] != "confirm"):
+                result = assistant.process_text("确认", "eval")
             elapsed = time.time() - started
             reply = str(result.get("reply") or "")
             used = set(result.get("used_tools") or [])
@@ -580,7 +587,10 @@ if __name__ == "__main__":
     parser.add_argument("--only", default=None, help="只跑名字里含这个词的用例")
     parser.add_argument("--json", default=None, metavar="文件",
                         help="把这次结果写成 JSON（以后用 --baseline 比）")
+    parser.add_argument("--auto-confirm", action="store_true",
+                        help="开了 CONFIRM_WRITE_ACTIONS 时，自动替用户回「确认」继续")
     parser.add_argument("--baseline", default=None, metavar="文件",
                         help="和一份历史 JSON 比，只把「基线通过、这次失败」算回归")
     args = parser.parse_args()
-    sys.exit(run(args.only, json_path=args.json, baseline=args.baseline))
+    sys.exit(run(args.only, json_path=args.json, baseline=args.baseline,
+                 auto_confirm=args.auto_confirm))
