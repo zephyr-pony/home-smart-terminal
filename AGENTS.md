@@ -228,6 +228,10 @@ pytest tests -q
   - `device_call`：额外带 `device_call`（`{"name", "arguments"}`），`reply` 为空——这一轮交给设备执行，`/v1` 据此回 OpenAI `tool_calls`
   - 修改 `_agent_loop` 时必须同步维护这些字段，CLI 和 API 都依赖它们。
 - **没有内置命令预检**（2026-11-27 去掉）：以前「看看我的记忆」「忘掉酸奶」按关键词直接分流、不进模型，还会误伤（「取消取快递」先被当成删记忆）。现在一律进 agent loop，由模型选 `memory_search` / `memory_list` / `memory_delete`；删除仍走确认。代价是这两类每轮多一次 LLM（语音约 +2 秒）。
+- **本地第一轮路由（D137，默认关闭）**：`LOCAL_ROUTER_ENABLED=1` 时，`Assistant` 在第一轮先问微调过的 2B（`adapters/local_router.py`，llama.cpp 的 OpenAI 兼容端点）；它给出 tool_call 就用它、**跳过云端决策轮**，判不出/超时/白名单外一律回落云端。
+  **只替换「决策」这一步**：执行仍走 `guard_write_args`、提案、澄清、确认、回复校验，一条不少——它不是第二条执行通道，也不碰库。
+  带附件、设备相机、外部/设备工具、点开提醒（`task_id`/`item_id`）时不启用：这些场景要云端看到当轮上下文，小模型看不到。
+  白名单（`LOCAL_ROUTER_TOOLS`）必须和训练时的工具集合一致，**新增/改名工具要重训**（D132–D135，warm start 即可，不用从基座重来）。
 - `process_text(..., task_id=)` / `process_voice(..., task_id=)`：用户点开到期提醒时带上那条任务，
   `_agent_loop` 只在这一轮注入一条 system 提示（`_task_context_note`），让「完成了 / 延期」
   直接落到那条任务，省掉 `task_list` 一轮；任务不存在或已完成时如实说明，不改别的任务。

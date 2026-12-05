@@ -1,0 +1,156 @@
+"""本地第一轮工具路由（D137）。
+
+用微调过的 2B（llama.cpp 服务）在 0.1 秒内决定「调哪个工具 + 参数」，
+然后把它当成模型第一轮的 tool_call 交回 agent loop——后面的参数护栏、
+确认流程、回复校验全部照旧。判不出来、超时、服务没开，就返回 None，
+调用方走原来的云端路径，行为完全不变。
+
+注意：这里只负责「提前决定」，不执行任何工具、不写库、不碰确认流程。
+"""
+
+import json
+import re
+import time
+
+import requests
+
+# 训练时用的系统提示（与 SFT 数据一致，改了要重训）
+SYSTEM = (
+    "你是家庭助手小马。用中文理解和回答；"
+    "工具参数照抄用户原话里的中文，不要翻译，不要编日期。"
+)
+
+# 与训练时一样的精简：描述只留第一句（≤40 字），参数只留名字和类型
+_DESC_LIMIT = 40
+
+
+def lean_schema(schema):
+    """把工具 schema 压成训练时的形状（多余的描述会改变输入分布）。"""
+    fn = schema.get("function") or {}
+    desc = " ".join((fn.get("description") or "").split())
+    for mark in ("。", "；", "\n"):
+        cut = desc.find(mark)
+        if 0 < cut <= _DESC_LIMIT:
+            desc = desc[:cut + 1]
+            break
+    else:
+        desc = desc[:_DESC_LIMIT]
+    params = fn.get("parameters") or {}
+    props = {
+        name: {"type": (value or {}).get("type", "string")}
+        for name, value in (params.get("properties") or {}).items()
+    }
+    return {"type": "function", "function": {
+        "name": fn.get("name", ""),
+        "description": desc,
+        "parameters": {
+            "type": "object",
+            "properties": props,
+            "required": params.get("required") or [],
+        },
+    }}
+
+
+def parse_call(message):
+    """从 OpenAI 风格的返回里取 (name, arguments)。兼容 XML 老格式。"""
+    calls = message.get("tool_calls") or []
+    if calls:
+        fn = (calls[0] or {}).get("function") or {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        return fn.get("name"), (args if isinstance(args, dict) else {})
+    text = message.get("content") or ""
+    match = re.search(r'<function\s+name="([a-zA-Z0-9_]+)"', text)
+    if not match:
+        return None, {}
+    params = {}
+    for pm in re.finditer(r'<param\s+name="([^"]+)">(.*?)</param>', text, re.S):
+        params[pm.group(1)] = pm.group(2).strip()
+    return match.group(1), params
+
+
+def tool_call_message(name, arguments, index=0):
+    """把决定包装成模型第一轮会返回的那种 dict，交回 agent loop。"""
+    return {
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "local-router-%d" % index,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": json.dumps(arguments or {}, ensure_ascii=False),
+                    },
+                }],
+            },
+            "finish_reason": "tool_calls",
+        }]
+    }
+
+
+class LocalRouter:
+    """一个 llama.cpp/OpenAI 兼容端点；allowed 是它训练过的工具名。"""
+
+    def __init__(self, url, allowed, timeout=1.5, post=None):
+        self.url = url
+        self.allowed = set(allowed or ())
+        self.timeout = timeout
+        self._post = post or requests.post
+        self.last_error = ""
+
+    def decide(self, text, schemas):
+        """返回 {"name", "arguments", "seconds"} 或 None（不调工具 / 失败）。"""
+        tools = [
+            lean_schema(s) for s in schemas
+            if (s.get("function") or {}).get("name") in self.allowed
+        ]
+        if not tools:
+            return None
+        body = {
+            "messages": [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": text},
+            ],
+            "tools": tools,
+            "temperature": 0,
+            "max_tokens": 96,
+            # 小模型默认会先思考，96 个 token 会被思考吃光
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        started = time.monotonic()
+        try:
+            resp = self._post(self.url, json=body, timeout=self.timeout)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # 服务没开 / 超时 / 端口错：静默回落云端
+            self.last_error = "%s: %s" % (type(exc).__name__, str(exc)[:80])
+            return None
+        message = ((data.get("choices") or [{}])[0].get("message") or {})
+        name, arguments = parse_call(message)
+        if name not in self.allowed:
+            return None
+        self.last_error = ""
+        return {
+            "name": name,
+            "arguments": arguments if isinstance(arguments, dict) else {},
+            "seconds": time.monotonic() - started,
+        }
+
+
+def from_config():
+    """按 .env 建一个；没启用或没配工具名就返回 None（不注册、不打扰）。"""
+    from config import (LOCAL_ROUTER_ENABLED, LOCAL_ROUTER_TIMEOUT,
+                        LOCAL_ROUTER_TOOLS, LOCAL_ROUTER_URL)
+    if not LOCAL_ROUTER_ENABLED:
+        return None
+    names = [name.strip() for name in (LOCAL_ROUTER_TOOLS or "").split(",")
+             if name.strip()]
+    if not names:
+        return None
+    return LocalRouter(LOCAL_ROUTER_URL, names, LOCAL_ROUTER_TIMEOUT)

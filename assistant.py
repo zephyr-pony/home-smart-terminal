@@ -72,6 +72,7 @@ from adapters.apizero import ApiZero
 from adapters.bus_realtime import BusRealtime
 from adapters.printer import build_printer, kind_of, pdf_page_count
 from adapters import documents
+from adapters import local_router
 from adapters.weather import Weather
 from domain.dialogue import DialogueStore
 from domain.docs import DocStore
@@ -319,6 +320,9 @@ class Assistant:
         self._tools_by_name = {
             t["schema"]["function"]["name"]: t["execute"] for t in self.tools
         }
+        # 本地第一轮路由（D137）：只提前决定「调哪个工具」，执行仍走下面同一套
+        # 护栏/确认。没启用时是 None，行为与以前完全一致。
+        self.local_router = local_router.from_config()
         # 确认通过后回放原来的工具调用
         self.confirmations.tool_runner = self._run_tool_by_name
         # 打印确认后由这里真正出纸（适配器走 CUPS / 远程 CUPS）
@@ -1313,6 +1317,23 @@ class Assistant:
                 prompt += HOME_READONLY_PROMPT_LINE
         return prompt
 
+    def _local_router_applies(self, turn, device_camera, attachment,
+                              passthrough_names, task_id, item_id):
+        """本地路由只接管「纯第一轮、没有额外上下文」的决策。
+
+        带附件、设备相机、外部/设备工具、点开提醒（task_id/item_id）都不碰：
+        这些场景需要模型看到当轮上下文，本地小模型看不到，交给云端更稳。
+        """
+        return (
+            turn == 0
+            and self.local_router is not None
+            and not device_camera
+            and not attachment
+            and not passthrough_names
+            and task_id is None
+            and item_id is None
+        )
+
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,
                     task_id=None, attachment=None, extra_tools=None, speaker=None,
                     allow_subagent=False, device_execute=None, device_tool_names=None,
@@ -1450,48 +1471,61 @@ class Assistant:
             # 第一轮只决定「调不调工具、调哪个」，第二轮才组织要说的话；
             # 配了 decision_llm 就分开用，没配则两轮同一个模型。
             client = self.decision_llm if (_turn == 0 and self.decision_llm is not None) else self.llm
-            try:
-                # 已经写过东西时不流式：最终回答要过事实校验，逐字推出去的片段
-                # 收不回来，校验失败就只能让用户听到错日期。
-                # `stream_from_round` 是设备侧的安全线：第一轮可能在同一条消息里
-                # 边说边调写工具，所以设备从第二轮才开始流（B 方案）。
-                can_stream = (
-                    on_delta is not None
-                    and not executed_writes
-                    and _turn >= stream_from_round
-                )
-                # 子任务回来后不再给工具：结论已经在了，它只要组织成一句话（D89）。
-                turn_schemas = [] if spawned_subagent else schemas
-                turn_delta = on_delta
-                delta_guard = None
-                if can_stream and stream_from_round > 0:
-                    # 流出去的片段也要守住长数字：没有写入时 verify 只查这一种，
-                    # 有出处的（天气的温度、工具返回的号码）照常放行。
-                    delta_guard = SafeDelta(
-                        on_delta,
-                        [str(m.get("content") or "") for m in messages],
-                    )
-                    turn_delta = delta_guard
-                if can_stream and hasattr(client, "chat_with_tools_stream"):
-                    data = client.chat_with_tools_stream(
-                        messages, turn_schemas, on_delta=turn_delta,
-                        max_tokens=turn_tokens, reasoning_effort=effort,
-                    )
-                    if delta_guard is not None:
-                        delta_guard.flush()
-                else:
-                    data = client.chat_with_tools(
-                        messages, turn_schemas, max_tokens=turn_tokens,
-                        reasoning_effort=effort,
-                    )
+            # 本地第一轮路由（D137）：0.1 秒决定调哪个工具，决定不了就照旧走云端。
+            # 只替换「决策」这一步，下面的护栏/确认/校验一条都不少。
+            router_pick = None
+            if self._local_router_applies(_turn, device_camera, attachment,
+                                          passthrough_names, task_id, item_id):
+                router_pick = self.local_router.decide(user_text, schemas)
+            if router_pick is not None:
+                data = local_router.tool_call_message(
+                    router_pick["name"], router_pick.get("arguments") or {})
                 _log_round(_turn, time.monotonic() - round_started, data)
-            except Exception as exc:
-                print(f"⚠️ LLM 调用失败：{exc}")
-                return "chat", "抱歉，我现在连不上大脑，请稍后再试。", {
-                    "used_tools": used_tools,
-                    "domain": "chat",
-                    "action": "chat",
-                }
+                print("⚡ 本地路由 -> %s（%.2fs）" % (
+                    router_pick["name"], router_pick.get("seconds") or 0.0))
+            else:
+                try:
+                    # 已经写过东西时不流式：最终回答要过事实校验，逐字推出去的片段
+                    # 收不回来，校验失败就只能让用户听到错日期。
+                    # `stream_from_round` 是设备侧的安全线：第一轮可能在同一条消息里
+                    # 边说边调写工具，所以设备从第二轮才开始流（B 方案）。
+                    can_stream = (
+                        on_delta is not None
+                        and not executed_writes
+                        and _turn >= stream_from_round
+                    )
+                    # 子任务回来后不再给工具：结论已经在了，它只要组织成一句话（D89）。
+                    turn_schemas = [] if spawned_subagent else schemas
+                    turn_delta = on_delta
+                    delta_guard = None
+                    if can_stream and stream_from_round > 0:
+                        # 流出去的片段也要守住长数字：没有写入时 verify 只查这一种，
+                        # 有出处的（天气的温度、工具返回的号码）照常放行。
+                        delta_guard = SafeDelta(
+                            on_delta,
+                            [str(m.get("content") or "") for m in messages],
+                        )
+                        turn_delta = delta_guard
+                    if can_stream and hasattr(client, "chat_with_tools_stream"):
+                        data = client.chat_with_tools_stream(
+                            messages, turn_schemas, on_delta=turn_delta,
+                            max_tokens=turn_tokens, reasoning_effort=effort,
+                        )
+                        if delta_guard is not None:
+                            delta_guard.flush()
+                    else:
+                        data = client.chat_with_tools(
+                            messages, turn_schemas, max_tokens=turn_tokens,
+                            reasoning_effort=effort,
+                        )
+                    _log_round(_turn, time.monotonic() - round_started, data)
+                except Exception as exc:
+                    print(f"⚠️ LLM 调用失败：{exc}")
+                    return "chat", "抱歉，我现在连不上大脑，请稍后再试。", {
+                        "used_tools": used_tools,
+                        "domain": "chat",
+                        "action": "chat",
+                    }
             choice = data["choices"][0]
             message = choice["message"]
             finish = choice.get("finish_reason")

@@ -121,6 +121,20 @@ PROPOSAL_DEDUPE_SECONDS = _get_int("PROPOSAL_DEDUPE_SECONDS", 5 * 60)
 #   tasks     只确认任务（误提醒代价最高），物品/记忆/事实直接写
 CONFIRM_WRITE_ACTIONS = _get("CONFIRM_WRITE_ACTIONS", "0")
 
+# ---- 本地第一轮工具路由（D137）----
+# 用微调过的 2B（llama.cpp 的 OpenAI 兼容端点）先决定调哪个工具，
+# 决定不了或服务没开就照旧走云端。只影响白名单里的工具，不改变任何护栏。
+LOCAL_ROUTER_ENABLED = _get_int("LOCAL_ROUTER_ENABLED", 0)
+LOCAL_ROUTER_URL = _get("LOCAL_ROUTER_URL", "http://127.0.0.1:18084/v1/chat/completions")
+LOCAL_ROUTER_TIMEOUT = _get_float("LOCAL_ROUTER_TIMEOUT", 1.5)
+# 训练时覆盖的工具名，必须和模型一致；新增/改名要重训（见 ROADMAP D132–D135）
+LOCAL_ROUTER_TOOLS = _get(
+    "LOCAL_ROUTER_TOOLS",
+    "task_add,task_list,item_add,item_search,memory_store,memory_search,"
+    "fact_store,fact_search,weather_query,time_now,calc,web_search,"
+    "family_search,home_query",
+)
+
 # ---- 通用任务与结构化事实 ----
 TASKS_DB_PATH = _db_path("tasks.db", "TASKS_DB_PATH")
 FACTS_DB_PATH = _db_path("facts.db", "FACTS_DB_PATH")
