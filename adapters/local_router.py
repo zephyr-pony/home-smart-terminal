@@ -137,6 +137,8 @@ class LocalRouter:
         except Exception as exc:  # 服务没开 / 超时 / 端口错：静默回落云端
             self.last_error = "%s: %s" % (type(exc).__name__, str(exc)[:80])
             self._down_until = time.monotonic() + self.cooldown
+            print("⚠️ 本地路由不可用，%d 秒内走云端：%s" % (
+                int(self.cooldown), self.last_error))
             return None
         message = ((data.get("choices") or [{}])[0].get("message") or {})
         name, arguments = parse_call(message)
