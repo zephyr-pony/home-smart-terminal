@@ -471,20 +471,24 @@ def run(only=None, json_path=None, baseline=None, auto_confirm=False):
             # --auto-confirm 在这里替用户回一句「确认」，让评测看的是
             # 「确认之后有没有真的落库」，而不是把反问本身算成失败。
             # type="confirm" 的用例（删除/打印）本来就是测反问的，不自动确认。
+            auto_confirmed = False
             if (auto_confirm and result.get("type") == "confirm"
                     and item["type"] != "confirm"):
+                auto_confirmed = True
                 result = assistant.process_text("确认", "eval")
             elapsed = time.time() - started
             reply = str(result.get("reply") or "")
             used = set(result.get("used_tools") or [])
             problems = []
             tool_problems = []
-            if item["tools"] and not item["tools"] <= used:
+            # 确认模式执行的那一轮不回报 used_tools，工具断言改由库状态证明；
+            # 否则「确实写进去了」也会被判成没调工具。
+            if item["tools"] and not item["tools"] <= used and not auto_confirmed:
                 tool_problems.append("工具 %s（缺 %s）" % (
                     ",".join(sorted(used)) or "无",
                     ",".join(sorted(item["tools"] - used)),
                 ))
-            if item["any_tools"] and not (item["any_tools"] & used):
+            if item["any_tools"] and not (item["any_tools"] & used) and not auto_confirmed:
                 tool_problems.append("工具 %s（应为 %s 之一）" % (
                     ",".join(sorted(used)) or "无",
                     "/".join(sorted(item["any_tools"])),
