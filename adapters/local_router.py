@@ -97,15 +97,21 @@ def tool_call_message(name, arguments, index=0):
 class LocalRouter:
     """一个 llama.cpp/OpenAI 兼容端点；allowed 是它训练过的工具名。"""
 
-    def __init__(self, url, allowed, timeout=1.5, post=None):
+    def __init__(self, url, allowed, timeout=1.5, post=None, cooldown=60.0):
         self.url = url
         self.allowed = set(allowed or ())
         self.timeout = timeout
         self._post = post or requests.post
         self.last_error = ""
+        # 服务没开/超时后先冷 60 秒：否则每条消息都要白等一个 timeout，
+        # 3070 关机时那是实打实的回归。
+        self.cooldown = cooldown
+        self._down_until = 0.0
 
     def decide(self, text, schemas):
         """返回 {"name", "arguments", "seconds"} 或 None（不调工具 / 失败）。"""
+        if time.monotonic() < self._down_until:
+            return None
         tools = [
             lean_schema(s) for s in schemas
             if (s.get("function") or {}).get("name") in self.allowed
@@ -130,12 +136,14 @@ class LocalRouter:
             data = resp.json()
         except Exception as exc:  # 服务没开 / 超时 / 端口错：静默回落云端
             self.last_error = "%s: %s" % (type(exc).__name__, str(exc)[:80])
+            self._down_until = time.monotonic() + self.cooldown
             return None
         message = ((data.get("choices") or [{}])[0].get("message") or {})
         name, arguments = parse_call(message)
         if name not in self.allowed:
             return None
         self.last_error = ""
+        self._down_until = 0.0
         return {
             "name": name,
             "arguments": arguments if isinstance(arguments, dict) else {},

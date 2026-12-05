@@ -139,3 +139,17 @@ def test_router_none_falls_back_to_cloud():
     assert router.seen, "应该先问过本地路由"
     assert llm.calls, "决定不了时要回落到云端"
     assert result["reply"] == "在呢。"
+
+def test_failure_opens_cooldown_breaker():
+    calls = []
+
+    def boom(*args, **kwargs):
+        calls.append(1)
+        raise TimeoutError("down")
+
+    router = local_router.LocalRouter("http://x", {"time_now"}, post=boom, cooldown=60)
+    schema = [{"type": "function", "function": {"name": "time_now", "parameters": {}}}]
+    assert router.decide("现在几点", schema) is None
+    assert router.decide("现在几点", schema) is None
+    # 第二次不再发请求：服务没开时不能每条消息都白等一个 timeout
+    assert len(calls) == 1
