@@ -23,7 +23,7 @@ import shutil
 import threading
 import wave
 
-from agent.speech import plain_text
+from agent.speech import speakable
 
 # 合成到 mp3 的目标参数：和 edge-tts 那档尽量一致，前端/设备都不用改
 MP3_RATE = 24000
@@ -170,7 +170,7 @@ class LocalTTS:
 
     async def iter_bytes(self, text):
         """设备链路：吐一段 WAV 字节，交给 device_audio 转 Opus。"""
-        text = plain_text(text or "").strip()
+        text = speakable(text).strip()
         if not text:
             return
         data = await asyncio.to_thread(self._synth_wav, text)
@@ -179,7 +179,7 @@ class LocalTTS:
 
     async def synthesize_bytes(self, text):
         """网页 / CLI：返回 mp3（无 ffmpeg 时返回 WAV）。"""
-        text = plain_text(text or "").strip()
+        text = speakable(text).strip()
         if not text:
             return b""
         wav = await asyncio.to_thread(self._synth_wav, text)
