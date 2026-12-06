@@ -1102,7 +1102,10 @@ async def lifespan(app: FastAPI):
         elif device_asr.available() and opus_codec.available():
             voice = "sherpa-onnx SenseVoice 识别"
             if device_audio.ffmpeg_available():
-                voice += " + edge-tts 出声"
+                # 出声来自哪个后端由 TTS_BACKEND 决定，别写死 edge-tts
+                voice += " + %s 出声" % (
+                    "本地 VITS" if tts is not None
+                    and not isinstance(tts, TTS) else "edge-tts")
             else:
                 voice += "（缺 ffmpeg，只发字幕）"
             if device_vad.Endpointer(DEVICE_VAD_MODEL).available():
