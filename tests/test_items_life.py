@@ -294,20 +294,27 @@ def test_update_item_resets_reminder_state():
 # ---------- 提案 ----------
 
 def test_add_item_batch_creates_then_updates_same_name():
+    from datetime import timedelta
+
     items = Items(":memory:")
     store = AgentStore(":memory:")
     service = ProposalService(store=store, memory=None, items=items)
 
+    # 日期不能写死：写死的日期一过就变成 expired，同名合并走不到，测试会假挂
+    day1 = (date.today() + timedelta(days=5)).isoformat()
+    day2 = (date.today() + timedelta(days=6)).isoformat()
+    keep1 = (date.today() + timedelta(days=4)).isoformat()
+
     first = service.add_item_batch([{
-        "name": "生菜", "expiry_date": "2026-12-05", "spec": "450g",
-        "category": "叶菜", "storage": "冷藏", "keep_from": "2026-12-04",
+        "name": "生菜", "expiry_date": day1, "spec": "450g",
+        "category": "叶菜", "storage": "冷藏", "keep_from": keep1,
         "action": "3 天内吃掉", "kind": "food",
     }])
     assert len(first["added"]) == 1 and not first["updated"]
 
-    second = service.add_item_batch([{"name": "生菜", "expiry_date": "2026-12-06"}])
+    second = service.add_item_batch([{"name": "生菜", "expiry_date": day2}])
     assert len(second["updated"]) == 1 and not second["added"]
-    assert items.list_stock()[0]["expiry_date"] == "2026-12-06"
+    assert items.list_stock()[0]["expiry_date"] == day2
 
     audits = [row for row in store.list_proposals(20)
               if row.get("action_type") == "food_add"]

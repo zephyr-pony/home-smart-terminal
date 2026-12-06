@@ -8,7 +8,7 @@ from audio_io import record_audio, save_audio, play_audio_file
 from stt import STT
 from llm import LLM, build_decision_llm
 from memory import Memory
-from tts import TTS
+from tts import TTS, build_tts
 from assistant import Assistant
 from wake_word import extract_wake_command
 
@@ -114,7 +114,7 @@ def main():
     llm = LLM()
     stt = STT()
     memory = Memory()
-    tts = TTS()
+    tts = build_tts()
     decision_llm = build_decision_llm()
     assistant = Assistant(memory=memory, llm=llm, decision_llm=decision_llm)
     print("🧠 决策轮模型：%s" % (decision_llm.model_name if decision_llm else "同回答轮"))

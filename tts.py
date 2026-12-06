@@ -18,6 +18,9 @@ from config import TTS_VOICE
 
 
 class TTS:
+    # 网页链路按这个类型返回字节；本地后端会覆盖成 audio/wav（无 ffmpeg 时）
+    mime = "audio/mpeg"
+
     def __init__(self, voice=TTS_VOICE):
         """初始化 Edge TTS。
 
@@ -111,3 +114,25 @@ class TTS:
         """异步合成语音到文件。"""
         communicate = edge_tts.Communicate(plain_text(text), self.voice)
         await communicate.save(output_path)
+
+
+def build_tts():
+    """按配置建 TTS：默认 edge，`TTS_BACKEND=local` 且模型可用才换本地。
+
+    本地不可用（没装 sherpa-onnx、模型没下）时**回落 edge 并打一行警告**——
+    离线播报是个可选增强，不该因为它把整个服务起不来。
+    启动时先合成一句（warmup），把那 0.5 秒的模型加载挪出第一句话。
+    """
+    from config import TTS_BACKEND
+
+    if str(TTS_BACKEND or "").strip().lower() == "local":
+        try:
+            from adapters.local_tts import LocalTTS
+
+            client = LocalTTS.from_config()
+            client.warmup()
+            print("🔈 TTS：本地 VITS（%s）" % client.model_dir)
+            return client
+        except Exception as exc:  # 模型缺失 / 依赖没装 / 加载失败
+            print("⚠️ 本地 TTS 不可用，回落 edge-tts：%s" % exc)
+    return TTS()

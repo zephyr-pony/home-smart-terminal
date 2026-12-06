@@ -115,7 +115,7 @@ from domain.space import (
 from push_sender import WebPushSender
 from stt import STT
 from llm import LLM, build_decision_llm
-from tts import TTS
+from tts import TTS, build_tts
 from api import chat as api_chat, data as api_data, settings as api_settings, views as api_views
 
 
@@ -1067,7 +1067,7 @@ async def lifespan(app: FastAPI):
     PRINT_FILES_DIR = space["print_files"]
     print_store = PrintStore(path=space["prints"])
     _purge_print_files()
-    tts = TTS()
+    tts = build_tts()
     _shared_decision_llm = build_decision_llm()
     _shared_llm = LLM()
     assistant = Assistant(llm=_shared_llm, decision_llm=_shared_decision_llm,
@@ -1989,7 +1989,7 @@ async def api_tts(req: TtsRequest, _auth=Depends(require_api_token)):
             break
     if not data:
         raise HTTPException(status_code=502, detail="语音合成失败")
-    return Response(content=data, media_type="audio/mpeg")
+    return Response(content=data, media_type=getattr(tts, "mime", "audio/mpeg"))
 
 
 @app.get("/api/events")

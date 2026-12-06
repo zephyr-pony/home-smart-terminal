@@ -89,6 +89,23 @@ VISION_CONTEXT_SECONDS = _get_int("VISION_CONTEXT_SECONDS", 180)
 
 # ---- TTS 语音合成 ----
 TTS_VOICE = _get("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
+# ---- 本地 TTS（D145）----
+# edge-tts 是微软的云接口，断网就哑；整机形态要证明「数据不出门」，出声也得在本地。
+# local 用 sherpa-onnx 的 VITS 合成。实测（4 核 Xeon E-2224，vits-zh-ll）：
+# 17 字一句合成约 0.9 秒、长句 2.0 秒，比 edge-tts 的 1.9/3.5 秒更快，且断网可用。
+# 模型放数据卷、用 scripts/fetch_tts_model.py 下；默认仍是 edge，线上行为不变。
+TTS_BACKEND = _get("TTS_BACKEND", "edge")
+# 路径下面统一拼（DATA_DIR 在配置文件靠后定义，这里不能直接用）
+TTS_LOCAL_MODEL_NAME = "vits-zh-ll"
+TTS_LOCAL_MODEL_DIR = _get("TTS_LOCAL_MODEL_DIR", "")
+# 多发音人模型里选哪个。vits-zh-ll 的 5 个音色实测：
+# #0/#1/#2/#3 是女声（248–262Hz），#4 是男声（102Hz）。
+# 默认 #2；要男声改成 4，**同一个模型文件，不占额外内存**。
+TTS_LOCAL_SPEAKER = _get_int("TTS_LOCAL_SPEAKER", 2)
+# 合成线程数：和 ASR 抢同一批核，默认 2，机器空闲再调高
+TTS_LOCAL_THREADS = _get_int("TTS_LOCAL_THREADS", 2)
+# 语速：这几个模型本身偏慢，1.15–1.3 还能保持自然；先给 1.0，觉得慢再调
+TTS_LOCAL_SPEED = _get_float("TTS_LOCAL_SPEED", 1.0)
 
 # ---- STT 语音识别 ----
 # 关掉后服务端不加载 FunASR（首跑省 900MB 下载），/api/voice 返回 503；文字入口不受影响
@@ -99,6 +116,9 @@ STT_LANGUAGE = _get("STT_LANGUAGE", "zh")
 # ---- 数据目录 ----
 # 所有库默认都在 DATA_DIR 下；单独设 *_DB_PATH 的仍以它为优先（迁移/测试用）
 DATA_DIR = _get("DATA_DIR", "./data")
+# 本地 TTS 的默认模型路径要拼 DATA_DIR，所以放在这里解析（上面那段只留名字）
+TTS_LOCAL_MODEL_DIR = TTS_LOCAL_MODEL_DIR or os.path.join(
+    DATA_DIR, "models", "tts", TTS_LOCAL_MODEL_NAME)
 
 
 def _db_path(filename, key):
