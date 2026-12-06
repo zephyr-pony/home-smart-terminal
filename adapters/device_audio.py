@@ -21,6 +21,11 @@ from adapters import opus_codec
 SAMPLE_RATE = 24000
 FRAME_MS = 60
 BITRATE = 24000
+# Opus 的应用模式（D148）：`voip` 是为 8–16kbps 电话设计的，会**砍高频、压动态**，
+# 本地 TTS 接上后听感明显发虚（实测高频 -2.7dB、峰值 -1.4dB）。
+# `lowdelay` 下同样的 24kbps 几乎无损（高频/峰值与源一致），代价是编码延迟略高
+# （几毫秒级，对每秒几十包的对话无感）。
+AUDIO_APPLICATION = "lowdelay"
 # ffmpeg 一次读多少：一页 Ogg 通常几百字节，4K 足够，也不会把首包攒住
 READ_SIZE = 4096
 # Ogg 一页装多久的音频。ffmpeg 默认攒满 1 秒才写一页（`-page_duration` 默认
@@ -62,7 +67,7 @@ def _spawn_ffmpeg(sample_rate=SAMPLE_RATE, frame_ms=FRAME_MS, bitrate=BITRATE):
         "-ar", str(int(sample_rate)),
         "-ac", "1",
         "-frame_duration", str(int(frame_ms)),
-        "-application", "voip",
+        "-application", AUDIO_APPLICATION,
         "-page_duration", str(int(PAGE_MS) * 1000),
         "-f", "ogg",
         "pipe:1",

@@ -95,13 +95,14 @@ TTS_VOICE = _get("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
 # 17 字一句合成约 0.9 秒、长句 2.0 秒，比 edge-tts 的 1.9/3.5 秒更快，且断网可用。
 # 模型放数据卷、用 scripts/fetch_tts_model.py 下；默认仍是 edge，线上行为不变。
 TTS_BACKEND = _get("TTS_BACKEND", "edge")
-# 路径下面统一拼（DATA_DIR 在配置文件靠后定义，这里不能直接用）
-TTS_LOCAL_MODEL_NAME = "vits-zh-ll"
+# 模型目录。默认用 fanchen-C：真机盲听时它的音色（#4/#5/#6/#9 那批）最「实」，
+# zh-ll 听起来偏气声（2026-12-06 用户定）。换模型只是改这个路径。
+#   男声单音色：vits-zh-hf-fanchen-wnj / 中英：vits-melo-tts-zh_en / 5音色：vits-zh-ll
+TTS_LOCAL_MODEL_NAME = "vits-zh-hf-fanchen-C"
 TTS_LOCAL_MODEL_DIR = _get("TTS_LOCAL_MODEL_DIR", "")
-# 多发音人模型里选哪个。vits-zh-ll 的 5 个音色实测：
-# #0/#1/#2/#3 是女声（248–262Hz），#4 是男声（102Hz）。
-# 默认 #2；要男声改成 4，**同一个模型文件，不占额外内存**。
-TTS_LOCAL_SPEAKER = _get_int("TTS_LOCAL_SPEAKER", 2)
+# 音色编号。fanchen-C 共 187 个（12 个男声在 #40/#58/#69/#74/#100/#107/#119/#124 等），
+# 默认 #50（女声）。常用备选：#69（男）、#124（最低沉男声）。
+TTS_LOCAL_SPEAKER = _get_int("TTS_LOCAL_SPEAKER", 50)
 # 合成线程数：和 ASR 抢同一批核，默认 2，机器空闲再调高
 TTS_LOCAL_THREADS = _get_int("TTS_LOCAL_THREADS", 2)
 # 语速：这几个模型本身偏慢，1.15–1.3 还能保持自然；先给 1.0，觉得慢再调
