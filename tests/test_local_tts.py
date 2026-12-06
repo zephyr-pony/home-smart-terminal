@@ -102,6 +102,39 @@ def test_synthesize_bytes_returns_mp3_or_wav(tmp_path, monkeypatch):
         assert data.startswith(b"ID3") or data[0] == 0xFF
 
 
+def test_build_tts_uses_local_when_available(monkeypatch):
+    """配了 local 时，build_tts 必须真的用上 from_config 返回的客户端。
+
+    这条是给「写成 LocalTTS.from_config() 导致每次都回落 edge」那次事故补的：
+    回落是设计好的降级，所以接错线时服务照常启动、日志里只有一行警告，很容易看漏。
+    这里把 from_config 换成一个假实现——只要接对了，它就该被调用并返回结果。
+    """
+    import tts as tts_module
+
+    class FakeLocal:
+        model_dir = "/fake"
+
+        def warmup(self):
+            self.warmed = True
+
+    fake = FakeLocal()
+    calls = []
+
+    def fake_from_config():
+        calls.append(1)
+        return fake
+
+    import adapters.local_tts as local_tts_module
+
+    monkeypatch.setattr("config.TTS_BACKEND", "local")
+    monkeypatch.setattr(local_tts_module, "from_config", fake_from_config)
+
+    client = tts_module.build_tts()
+    assert client is fake              # 没被回落成 edge
+    assert calls == [1]                # from_config 真的被调了
+    assert getattr(fake, "warmed", False)  # 启动时预热过
+
+
 def test_build_tts_falls_back_when_model_missing(monkeypatch, tmp_path):
     """模型没下时不能把服务起崩，要回落 edge。"""
     import tts as tts_module

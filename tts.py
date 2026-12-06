@@ -127,9 +127,9 @@ def build_tts():
 
     if str(TTS_BACKEND or "").strip().lower() == "local":
         try:
-            from adapters.local_tts import LocalTTS
+            from adapters import local_tts
 
-            client = LocalTTS.from_config()
+            client = local_tts.from_config()
             client.warmup()
             print("🔈 TTS：本地 VITS（%s）" % client.model_dir)
             return client
