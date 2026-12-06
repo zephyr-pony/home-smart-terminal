@@ -27,10 +27,21 @@ from agent.speech import speakable
 
 # 合成到 mp3 的目标参数：和 edge-tts 那档尽量一致，前端/设备都不用改
 MP3_RATE = 24000
-MP3_BITRATE = "48k"
-# 响度目标（D145）：sherpa 的 VITS 输出峰值普遍只有 -11～-13 dB，直接播像「说悄悄话」。
-# 用 loudnorm 拉到 -16 LUFS 附近，和 edge-tts 的听感接近；-1.5 dBTP 留点余量防削波。
-LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+MP3_BITRATE = "64k"
+# 响度与「小喇叭适配」（D149）：
+# 设备那对单体在 200Hz 以下几乎不发声，130Hz 左右的 F0 能量全浪费了。
+# 实测（ESP32 播报同一句）：1–2kHz 只有 -27dB、2–4kHz -31dB，人耳判断「清楚/够响」
+# 靠的正是这段；而 200–500Hz 反而有 -19dB，听起来浑但不响。
+# 所以不是简单拉总音量，而是：高通切掉浑浊的低频、抬 1–3kHz、再整体归一到 -13 LUFS。
+# 实测效果：1–2kHz +5.1dB、2–4kHz +6.5dB，整体 +1.6dB 且峰值仍留 1.2dB 余量。
+LOUDNORM_FILTER = (
+    "highpass=f=200,"
+    "equalizer=f=300:width_type=o:width=1:g=-4,"
+    "equalizer=f=1200:width_type=o:width=1.5:g=6,"
+    "equalizer=f=2800:width_type=o:width=1.5:g=5,"
+    "acompressor=threshold=-20dB:ratio=2:attack=10:release=150,"
+    "loudnorm=I=-13:TP=-1:LRA=8"
+)
 
 
 def find_model_file(root):
@@ -78,7 +89,7 @@ def _encode_wav(samples, sample_rate):
 
 
 def _wav_to_mp3(wav):
-    """WAV → mp3（顺带做响度归一化）；没有 ffmpeg 就返回 None（调用方退回 WAV）。"""
+    """WAV → mp3（顺带做响度/小喇叭适配）；没有 ffmpeg 就返回 None（调用方退回 WAV）。"""
     if not shutil.which("ffmpeg"):
         return None
     import subprocess
@@ -90,6 +101,32 @@ def _wav_to_mp3(wav):
              "-af", LOUDNORM_FILTER,
              "-c:a", "libmp3lame", "-b:a", MP3_BITRATE,
              "-ar", str(MP3_RATE), "-ac", "1", "-f", "mp3", "pipe:1"],
+            input=wav, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=30,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    return proc.stdout
+
+
+def _shape_wav(wav):
+    """WAV → WAV，只过响度/小喇叭适配（设备链路用）。
+
+    失败返回 None，调用方退回未处理的 WAV——设备宁可声音小一点，也不能没声。
+    """
+    if not shutil.which("ffmpeg"):
+        return None
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error",
+             "-i", "pipe:0",
+             "-af", LOUDNORM_FILTER,
+             "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+             "-f", "wav", "pipe:1"],
             input=wav, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=30,
         )
@@ -169,13 +206,19 @@ class LocalTTS:
             return _encode_wav(audio.samples, audio.sample_rate)
 
     async def iter_bytes(self, text):
-        """设备链路：吐一段 WAV 字节，交给 device_audio 转 Opus。"""
+        """设备链路：吐一段**响度已适配小喇叭**的 WAV，交给 device_audio 转 Opus。
+
+        设备不走 mp3 那条路，所以 EQ/响度必须在这里做；否则网页端听着正常、
+        设备上又变回「小而闷」。同样的 ffmpeg 滤镜链，只是输出 WAV。
+        """
         text = speakable(text).strip()
         if not text:
             return
-        data = await asyncio.to_thread(self._synth_wav, text)
-        if data:
-            yield data
+        wav = await asyncio.to_thread(self._synth_wav, text)
+        if not wav:
+            return
+        shaped = await asyncio.to_thread(_shape_wav, wav)
+        yield shaped or wav
 
     async def synthesize_bytes(self, text):
         """网页 / CLI：返回 mp3（无 ffmpeg 时返回 WAV）。"""
