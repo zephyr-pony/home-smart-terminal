@@ -150,7 +150,8 @@ def test_device_tools_reach_the_router():
        「`passthrough_names` 非空就跳过」；
     ② 它没绑提醒时传的是 `task_id=0`（不是 None），旧判据 `task_id is None`
        会把 0 当成「点开了第 0 条提醒」，同样跳过。
-    现在设备工具要能交给它挑，那两个会话层工具必须挡在候选名单外。
+    现在设备工具要能交给它挑，但 `handle_exit_intent` 必须挡在候选名单外
+    （实测 26 句里它会把 10 句闲聊判成「结束会话」）。
     """
     llm = FakeLLM("音量调好了。")
     assistant = make_assistant(llm=llm)
@@ -167,16 +168,38 @@ def test_device_tools_reach_the_router():
     assistant.process_text(
         "声音大一点", client_id="t-device",
         task_id=0, item_id=0,          # 设备真实传的就是 0
-        extra_tools=[fn("handle_exit_intent"), fn("speaker_enroll")] + device_tools,
+        extra_tools=[fn("speaker_enroll")] + device_tools,
         device_tool_names={t["function"]["name"] for t in device_tools},
     )
     assert router.seen, "设备链路必须能用到本地路由"
     allowed = router.extras[0]
     assert "self_audio_speaker_set_volume" in allowed
     assert "self_camera_take_photo" in allowed
-    # 听错一句就关对话 / 登记声纹，这两件事不交给小模型
+    # 登记声纹交给它没问题（实测认得准）
+    assert "speaker_enroll" in allowed
+    # 结束会话不给：听错一句就把对话关了
     assert "handle_exit_intent" not in allowed
-    assert "speaker_enroll" not in allowed
+
+
+def test_exit_intent_is_never_a_router_candidate():
+    """带 `handle_exit_intent` 的轮次**仍然**用本地路由，但这个工具不给它。
+
+    2B 在 26 句常见话里把「昨晚睡得不好」「我回来了」「太吵了」「晚安」都判成
+    结束会话——听错一句就把对话关了。它不在候选里时这些句子被判成「不调工具」，
+    回落云端由大模型决定，正好是我们想要的行为。
+    """
+    llm = FakeLLM("晚安峰哥。")
+    assistant = make_assistant(llm=llm)
+    router = FakeRouter(None)
+    assistant.local_router = router
+    assistant.process_text(
+        "我睡了", client_id="t-exit",
+        extra_tools=[{"type": "function", "function": {
+            "name": "handle_exit_intent",
+            "parameters": {"type": "object", "properties": {}}}}],
+    )
+    assert router.seen, "这一轮仍该先问本地路由"
+    assert "handle_exit_intent" not in router.extras[0]
 
 
 def test_router_skipped_for_unknown_passthrough_tools():

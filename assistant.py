@@ -1366,22 +1366,25 @@ class Assistant:
         带附件、设备相机、点开提醒（task_id/item_id）都不碰：这些场景需要模型
         看到当轮上下文，本地小模型看不到，交给云端更稳。
 
-        **设备语音这条链路上 `passthrough_names` 永远非空**（结束会话、登记声纹、
-        设备 MCP 工具都走 extra_tools），早期版本因此把整条设备链路排除在外——
-        3070 明明活着却一次都没用上（2026-12-07 查日志发现）。现在：
-        - 设备工具（音量/亮度/拍照/电量）交给它挑，实测选得准；
-        - **结束会话和登记声纹不进它的候选名单**，它只能「挑别的」或「说不知道」，
-          说不清就回落云端。这样「我睡了」「记住我的声音」仍由看得到全部上下文的
-          云端决定，不至于听错一句就把对话关了。
+        **设备语音这条链路上 `passthrough_names` 永远非空**，加上 `task_id` 传的是
+        `0` 而不是 None，早期两个判据叠在一起，把整条设备链路排除在外——3070 活着
+        却一次都没用上（2026-12-07 查日志发现）。
+
+        现在分三类处理：
+        - 设备 MCP 工具（音量/亮度/拍照/电量）：交给它挑，实测选得准；
+        - `speaker_enroll`：也交给它，「记住我的声音」实测 3/3 认对，省一轮云端；
+        - `handle_exit_intent`：**坚决不给**。2026-12-07 拿 26 句常见话试过，
+          它把「昨晚睡得不好」「我回来了」「太吵了」全判成「结束会话」，
+          26 条误判 10 条。听错一句就把对话关了，这个代价不能赌。
+          它不在候选名单里时，「我睡了」会被判成「不调工具」→ 回落云端，
+          由看得到全部上下文的模型决定——正好。
         """
-        session_only = {"handle_exit_intent", "speaker_enroll"}
+        session_only = {"speaker_enroll", "handle_exit_intent"}
         allowed_extras = set(device_tool_names or ()) | session_only
         if set(passthrough_names or ()) - allowed_extras:
-            return False  # 还有别的外部工具：那是别人家的插件，别让小模型乱点
+            return False  # 还有别的外部插件：小模型没见过的工具别让它乱点
         # 注意用 `not` 而不是 `is None`：设备链路没绑提醒时传的是 **0**，不是 None
-        # （`DeviceSession._reminder_ids()` 的返回值）。早先写成 `task_id is None`
-        # 让 0 被当成「绑了第 0 条」，设备每一轮都被判成「有点开提醒」而跳过本地
-        # 路由——3070 活着却一次没用上（2026-12-07 查日志发现）。
+        # （`DeviceSession._reminder_ids()` 的返回值）。
         return (
             turn == 0
             and self.local_router is not None
@@ -1390,6 +1393,16 @@ class Assistant:
             and not task_id
             and not item_id
         )
+
+    def _router_extra_tools(self, device_tool_names):
+        """给本地路由的**额外候选**：设备工具 + 登记声纹。
+
+        `handle_exit_intent` 刻意不在里面：2026-12-07 拿 26 句常见话试过，
+        2B 把「昨晚睡得不好」「我回来了」「太吵了」「算了」「晚安」都判成
+        「结束会话」，26 条误判 10 条。它不在候选里时这些句子被判成「不调工具」，
+        自动回落云端，由看得到全部上下文的模型决定——正好是我们要的行为。
+        """
+        return set(device_tool_names or ()) | {"speaker_enroll"}
 
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,
                     task_id=None, attachment=None, extra_tools=None, speaker=None,
@@ -1535,7 +1548,8 @@ class Assistant:
                                           passthrough_names, task_id, item_id,
                                           device_tool_names):
                 router_pick = self.local_router.decide(
-                    user_text, schemas, allow_extra=device_tool_names)
+                    user_text, schemas,
+                    allow_extra=self._router_extra_tools(device_tool_names))
             if router_pick is not None:
                 data = local_router.tool_call_message(
                     router_pick["name"], router_pick.get("arguments") or {})
