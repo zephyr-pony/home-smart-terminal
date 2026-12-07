@@ -559,8 +559,10 @@ class Assistant:
         # 放在调模型之前——模型有时会自己反问「改还是另记」，再跟着的回答它
         # 既拿不到任务 id、标题也过不了护栏（2026-11-29 真机踩到）。
         # 用户点开某条提醒时（task_id）已经指了是哪一条，不用再问。
+        # 用 `not task_id` 而不是 `is None`：设备链路没绑提醒时传的是 0（不是 None），
+        # 写成 `is None` 会把「日常说话」当成「点开了某条提醒」，同名任务不再追问。
         conflict = None
-        if task_id is None:
+        if not task_id:
             conflict = self.proposals.reschedule_conflict_for_text(text)
         if conflict is not None:
             question = wording.reschedule_question(conflict)
@@ -1376,13 +1378,17 @@ class Assistant:
         allowed_extras = set(device_tool_names or ()) | session_only
         if set(passthrough_names or ()) - allowed_extras:
             return False  # 还有别的外部工具：那是别人家的插件，别让小模型乱点
+        # 注意用 `not` 而不是 `is None`：设备链路没绑提醒时传的是 **0**，不是 None
+        # （`DeviceSession._reminder_ids()` 的返回值）。早先写成 `task_id is None`
+        # 让 0 被当成「绑了第 0 条」，设备每一轮都被判成「有点开提醒」而跳过本地
+        # 路由——3070 活着却一次没用上（2026-12-07 查日志发现）。
         return (
             turn == 0
             and self.local_router is not None
             and not device_camera
             and not attachment
-            and task_id is None
-            and item_id is None
+            and not task_id
+            and not item_id
         )
 
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,

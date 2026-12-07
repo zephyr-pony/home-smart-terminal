@@ -145,8 +145,11 @@ def test_router_none_falls_back_to_cloud():
 def test_device_tools_reach_the_router():
     """设备语音这条链路以前一次都没用到本地路由（2026-12-07 查日志发现）。
 
-    它每轮都带 `extra_tools`（结束会话/登记声纹/设备工具），而旧判据是
-    「`passthrough_names` 非空就跳过」——3070 活着也全走云端。
+    两个原因叠在一起：
+    ① 它每轮都带 `extra_tools`（结束会话/登记声纹/设备工具），旧判据是
+       「`passthrough_names` 非空就跳过」；
+    ② 它没绑提醒时传的是 `task_id=0`（不是 None），旧判据 `task_id is None`
+       会把 0 当成「点开了第 0 条提醒」，同样跳过。
     现在设备工具要能交给它挑，那两个会话层工具必须挡在候选名单外。
     """
     llm = FakeLLM("音量调好了。")
@@ -163,6 +166,7 @@ def test_device_tools_reach_the_router():
                     fn("self_camera_take_photo")]
     assistant.process_text(
         "声音大一点", client_id="t-device",
+        task_id=0, item_id=0,          # 设备真实传的就是 0
         extra_tools=[fn("handle_exit_intent"), fn("speaker_enroll")] + device_tools,
         device_tool_names={t["function"]["name"] for t in device_tools},
     )
