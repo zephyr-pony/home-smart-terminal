@@ -27,9 +27,11 @@ class FakeRouter:
     def __init__(self, pick):
         self.pick = pick
         self.seen = []
+        self.extras = []
 
-    def decide(self, text, schemas):
+    def decide(self, text, schemas, allow_extra=()):
         self.seen.append((text, [s["function"]["name"] for s in schemas]))
+        self.extras.append(set(allow_extra or ()))
         return self.pick
 
 
@@ -139,6 +141,54 @@ def test_router_none_falls_back_to_cloud():
     assert router.seen, "应该先问过本地路由"
     assert llm.calls, "决定不了时要回落到云端"
     assert result["reply"] == "在呢。"
+
+def test_device_tools_reach_the_router():
+    """设备语音这条链路以前一次都没用到本地路由（2026-12-07 查日志发现）。
+
+    它每轮都带 `extra_tools`（结束会话/登记声纹/设备工具），而旧判据是
+    「`passthrough_names` 非空就跳过」——3070 活着也全走云端。
+    现在设备工具要能交给它挑，那两个会话层工具必须挡在候选名单外。
+    """
+    llm = FakeLLM("音量调好了。")
+    assistant = make_assistant(llm=llm)
+    router = FakeRouter({"name": "self_audio_speaker_set_volume",
+                         "arguments": {"volume": 50}})
+    assistant.local_router = router
+
+    def fn(name):
+        return {"type": "function", "function": {
+            "name": name, "parameters": {"type": "object", "properties": {}}}}
+
+    device_tools = [fn("self_audio_speaker_set_volume"),
+                    fn("self_camera_take_photo")]
+    assistant.process_text(
+        "声音大一点", client_id="t-device",
+        extra_tools=[fn("handle_exit_intent"), fn("speaker_enroll")] + device_tools,
+        device_tool_names={t["function"]["name"] for t in device_tools},
+    )
+    assert router.seen, "设备链路必须能用到本地路由"
+    allowed = router.extras[0]
+    assert "self_audio_speaker_set_volume" in allowed
+    assert "self_camera_take_photo" in allowed
+    # 听错一句就关对话 / 登记声纹，这两件事不交给小模型
+    assert "handle_exit_intent" not in allowed
+    assert "speaker_enroll" not in allowed
+
+
+def test_router_skipped_for_unknown_passthrough_tools():
+    """别人的插件（非设备工具）仍然整轮排除：小模型没见过的工具别让它乱点。"""
+    llm = FakeLLM("好的。")
+    assistant = make_assistant(llm=llm)
+    router = FakeRouter({"name": "time_now", "arguments": {}})
+    assistant.local_router = router
+    assistant.process_text(
+        "今天几号", client_id="t-plugin",
+        extra_tools=[{"type": "function", "function": {
+            "name": "someone_else_tool", "parameters": {"type": "object",
+                                                        "properties": {}}}}],
+    )
+    assert router.seen == []
+
 
 def test_failure_opens_cooldown_breaker():
     calls = []

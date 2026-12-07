@@ -1357,18 +1357,30 @@ class Assistant:
         return prompt
 
     def _local_router_applies(self, turn, device_camera, attachment,
-                              passthrough_names, task_id, item_id):
+                              passthrough_names, task_id, item_id,
+                              device_tool_names=()):
         """本地路由只接管「纯第一轮、没有额外上下文」的决策。
 
-        带附件、设备相机、外部/设备工具、点开提醒（task_id/item_id）都不碰：
-        这些场景需要模型看到当轮上下文，本地小模型看不到，交给云端更稳。
+        带附件、设备相机、点开提醒（task_id/item_id）都不碰：这些场景需要模型
+        看到当轮上下文，本地小模型看不到，交给云端更稳。
+
+        **设备语音这条链路上 `passthrough_names` 永远非空**（结束会话、登记声纹、
+        设备 MCP 工具都走 extra_tools），早期版本因此把整条设备链路排除在外——
+        3070 明明活着却一次都没用上（2026-12-07 查日志发现）。现在：
+        - 设备工具（音量/亮度/拍照/电量）交给它挑，实测选得准；
+        - **结束会话和登记声纹不进它的候选名单**，它只能「挑别的」或「说不知道」，
+          说不清就回落云端。这样「我睡了」「记住我的声音」仍由看得到全部上下文的
+          云端决定，不至于听错一句就把对话关了。
         """
+        session_only = {"handle_exit_intent", "speaker_enroll"}
+        allowed_extras = set(device_tool_names or ()) | session_only
+        if set(passthrough_names or ()) - allowed_extras:
+            return False  # 还有别的外部工具：那是别人家的插件，别让小模型乱点
         return (
             turn == 0
             and self.local_router is not None
             and not device_camera
             and not attachment
-            and not passthrough_names
             and task_id is None
             and item_id is None
         )
@@ -1514,8 +1526,10 @@ class Assistant:
             # 只替换「决策」这一步，下面的护栏/确认/校验一条都不少。
             router_pick = None
             if self._local_router_applies(_turn, device_camera, attachment,
-                                          passthrough_names, task_id, item_id):
-                router_pick = self.local_router.decide(user_text, schemas)
+                                          passthrough_names, task_id, item_id,
+                                          device_tool_names):
+                router_pick = self.local_router.decide(
+                    user_text, schemas, allow_extra=device_tool_names)
             if router_pick is not None:
                 data = local_router.tool_call_message(
                     router_pick["name"], router_pick.get("arguments") or {})

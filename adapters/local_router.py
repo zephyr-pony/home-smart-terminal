@@ -108,13 +108,20 @@ class LocalRouter:
         self.cooldown = cooldown
         self._down_until = 0.0
 
-    def decide(self, text, schemas):
-        """返回 {"name", "arguments", "seconds"} 或 None（不调工具 / 失败）。"""
+    def decide(self, text, schemas, allow_extra=()):
+        """返回 {"name", "arguments", "seconds"} 或 None（不调工具 / 失败）。
+
+        `allow_extra` 是本轮额外可选的工具名（设备 MCP 工具：音量、亮度、拍照）。
+        它们没进训练集，但 schema 和系统工具长得一样，实测能正确选（2026-12-07）。
+        只放宽「能选哪些」，判不出来照样返回 None 交回云端。
+        """
         if time.monotonic() < self._down_until:
             return None
+        extra = set(allow_extra or ())
+        allowed = self.allowed | extra
         tools = [
             lean_schema(s) for s in schemas
-            if (s.get("function") or {}).get("name") in self.allowed
+            if (s.get("function") or {}).get("name") in allowed
         ]
         if not tools:
             return None
@@ -142,7 +149,7 @@ class LocalRouter:
             return None
         message = ((data.get("choices") or [{}])[0].get("message") or {})
         name, arguments = parse_call(message)
-        if name not in self.allowed:
+        if name not in allowed:
             return None
         self.last_error = ""
         self._down_until = 0.0
