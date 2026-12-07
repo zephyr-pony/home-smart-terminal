@@ -89,11 +89,11 @@ VISION_CONTEXT_SECONDS = _get_int("VISION_CONTEXT_SECONDS", 180)
 
 # ---- TTS 语音合成 ----
 TTS_VOICE = _get("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
-# ---- 本地 TTS（D145）----
-# edge-tts 是微软的云接口，断网就哑；整机形态要证明「数据不出门」，出声也得在本地。
-# local 用 sherpa-onnx 的 VITS 合成。实测（4 核 Xeon E-2224，vits-zh-ll）：
-# 17 字一句合成约 0.9 秒、长句 2.0 秒，比 edge-tts 的 1.9/3.5 秒更快，且断网可用。
-# 模型放数据卷、用 scripts/fetch_tts_model.py 下；默认仍是 edge，线上行为不变。
+# ---- 本地 TTS（D145 / D151）----
+# edge-tts 是微软的云接口，音色最好；本地 VITS 用 sherpa-onnx 合成，断网可用。
+# 默认 edge 主用、本地兜底：edge 失败（断网/接口抖动）时自动切本地，60 秒后
+# 再试 edge。`TTS_BACKEND=local` 则反过来（本地主用，起不来回落 edge）。
+# 模型放数据卷、用 scripts/fetch_tts_model.py 下（走 hf-mirror，无需代理）。
 TTS_BACKEND = _get("TTS_BACKEND", "edge")
 # 模型目录。默认用 fanchen-C：真机盲听时它的音色（#4/#5/#6/#9 那批）最「实」，
 # zh-ll 听起来偏气声（2026-12-06 用户定）。换模型只是改这个路径。
@@ -243,6 +243,12 @@ MAX_UPLOAD_BYTES = _get_int("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)
 SHELL_WORKER_SOCKET = _get("SHELL_WORKER_SOCKET", "/run/xiaoma/shell.sock")
 MAX_AUDIO_SECONDS = _get_int("MAX_AUDIO_SECONDS", 30)
 SESSION_TTL_SECONDS = _get_int("SESSION_TTL_SECONDS", 24 * 60 * 60)
+
+# ---- 工具描述精简（D150）----
+# 55 个工具的 schema 约 2.6 万字符，是首轮 prompt 一万 token 的大头。
+# 置 1 时只把 description 压到第一句（参数名/enum/required 不动），实测省约三成。
+# 默认关：先在评测里比对工具选择率，确认不掉再开。
+TOOL_SCHEMA_SLIM = _get_int("TOOL_SCHEMA_SLIM", 0)
 MAX_SESSIONS = _get_int("MAX_SESSIONS", 1000)
 
 # ---- 唤醒词（CLI 常驻监听）----

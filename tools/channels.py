@@ -51,17 +51,11 @@ def get_file_tools():
         _build(
             name="run_python",
             description=(
-                "跑一段 Python：处理附件、批量改文件、算复杂的东西、画图表，"
-                "或者从零生成一个文件，产出物自动成为这一轮的打印文件。"
-                "输入路径在环境变量 XIAOMA_IN（没有附件时为空字符串），把结果存到 "
-                "环境变量 XIAOMA_OUT 指向的**文件路径**（它不是一个目录，直接 "
-                "wb.save(os.environ['XIAOMA_OUT']) 就行）；运行完这个文件自动成为"
-                "这一步的打印文件。XIAOMA_IN 始终是用户上传的原件，不会因为上一步"
-                "的产物而改变。"
-                "可以用容器里已装的库和命令行（先 find_tools 查），也可以用 subprocess "
-                "调 soffice 转格式。能联网（和 web_fetch 同一个出口，容器直连），"
-                "偶尔取个小接口没问题，别下大文件——容易超时。"
-                "用户只是问内容时用 file_read 就够，不必跑代码。"
+                "跑一段 Python：处理附件、批量改文件、算复杂东西、画图，或从零生成文件"
+                "（产物自动成为待打印文件）。输入在环境变量 XIAOMA_IN（无附件时为空串），"
+                "结果写到 XIAOMA_OUT 指向的文件路径（不是目录）直接 wb.save/os.environ['XIAOMA_OUT']。"
+                "能用已装的库和命令行（先 find_tools 查），能联网但别下大文件。"
+                "只问内容用 file_read 就够。"
             ),
             properties={
                 "code": {
@@ -115,12 +109,9 @@ def get_capability_tools():
         _build(
             name="web_search",
             description=(
-                "上网搜。凡是你不确定、或者答案会随时间变的事——放假安排、政策通知、"
-                "新闻、价格、赛事、产品参数、某个人的近况——先搜一次再回答："
-                "不要凭训练时的印象编，也不要直接回「查不到」。"
-                "搜索结果只有摘要，细节不够就 web_fetch 打开原文（政府/公司公告类尤其要看原文）。"
-                "家里的事（记忆、物品、任务、设备）不在这里搜；纯闲聊也不必搜。"
-                "支持 site: 限定站点，如 site:gov.cn、site:github.com、site:pypi.org。"
+                "上网搜。不确定、或答案随时间变的事（放假、政策、新闻、价格、赛事、"
+                "产品参数）先搜再答，不要凭印象编也不要直接说「查不到」。"
+                "摘要不够用 web_fetch 看原文。家里的事和闲聊不用搜。支持 site: 限定。"
             ),
             properties={
                 "query": {"type": "string", "description": "搜索词"},

@@ -35,6 +35,7 @@ from config import (
     SESSION_CONTEXT_MAX_CHARS,
     SESSION_CONTEXT_TURNS,
     SESSION_TTL_SECONDS,
+    TOOL_SCHEMA_SLIM,
     VISION_CONTEXT_SECONDS,
     WEATHER_API_HOST,
     WEATHER_API_KEY,
@@ -181,6 +182,39 @@ def _log_round(index, seconds, data):
         pass
 
 
+def _slim_tool(tool, desc_limit=40, param_limit=16):
+    """压缩一个工具的 schema：description 只留第一句（D150）。
+
+    **只改发给模型的那份**，`tool["execute"]` 和参数校验都不动——
+    所以压缩失败最多是「模型看不全描述」，不会让工具执行出错。
+    enum 值 / required / 参数名一律保留：那才是模型做选择时要的依据。
+    """
+    def first(text, limit):
+        value = " ".join(str(text or "").split())
+        for mark in ("。", "；", "，", "\n"):
+            cut = value.find(mark)
+            if 0 < cut <= limit:
+                return value[:cut + 1]
+        return value[:limit]
+
+    slim = dict(tool)
+    schema = dict(tool.get("schema") or {})
+    fn = dict(schema.get("function") or {})
+    params = dict(fn.get("parameters") or {})
+    props = {}
+    for name, spec in (params.get("properties") or {}).items():
+        item = dict(spec or {})
+        if "description" in item:
+            item["description"] = first(item["description"], param_limit)
+        props[name] = item
+    fn["description"] = first(fn.get("description"), desc_limit)
+    params["properties"] = props
+    fn["parameters"] = params
+    schema["function"] = fn
+    slim["schema"] = schema
+    return slim
+
+
 class Assistant:
     """家庭智能终端核心编排。"""
 
@@ -317,6 +351,11 @@ class Assistant:
         )
         if self.printer_ready:
             self.tools.append(self._printer_tool)
+        # 精简工具描述（D150）：默认展开完整描述，`TOOL_SCHEMA_SLIM=1` 时只留第一句。
+        # 55 个工具的 schema 占 prompt 一万 token 里的约 1.6 万字符，是首轮慢的大头；
+        # 精简能省三成，但要靠评测确认工具选择率不掉（见 docs/ROADMAP D150）。
+        if TOOL_SCHEMA_SLIM:
+            self.tools = [_slim_tool(t) for t in self.tools]
         self._tools_by_name = {
             t["schema"]["function"]["name"]: t["execute"] for t in self.tools
         }

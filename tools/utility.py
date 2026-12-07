@@ -257,24 +257,21 @@ def get_lunar_tool():
     return _build(
         name="lunar_calendar",
         description=(
-            "农历、节气、传统节日。问「今天农历几号/什么节气」不传参数；"
-            "问「今年春节、中秋、妈农历生日是哪天」用 lunar（月-日数字，如 8-15，"
-            "跨年再加 year）；问「今年立春几号」用 term。"
-            "农历和公历的换算交给它，别自己推——农历月份 29/30 天、还有闰月，"
-            "口算一定错。它不查节假日放假安排（调休），那个要每年一张表。"
+            "农历/节气/传统节日。公历农历互转一律用它，别口算（有闰月、大小月）。"
+            "不查法定节假日放假安排。"
         ),
         properties={
             "date": {
                 "type": "string",
-                "description": "公历日期 YYYY-MM-DD，查这一天的农历；不传就是今天",
+                "description": "公历 YYYY-MM-DD，默认今天",
             },
             "lunar": {
                 "type": "string",
-                "description": "农历日期，月-日数字（如 8-15 表示八月十五），传了就转成公历",
+                "description": "农历月-日数字，如 8-15；传了就转成公历",
             },
             "year": {
                 "type": "integer",
-                "description": "配合 lunar 是农历年，配合 term 是公历年；不传按今年",
+                "description": "年份，默认今年",
             },
             "term": {
                 "type": "string",
@@ -283,7 +280,7 @@ def get_lunar_tool():
             },
             "leap": {
                 "type": "boolean",
-                "description": "配合 lunar：是不是闰月（默认不是）",
+                "description": "闰月，默认否",
             },
         },
         required=[],

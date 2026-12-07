@@ -1,9 +1,12 @@
-"""语音合成模块 - Edge TTS
+"""语音合成：默认 Edge TTS，本地 VITS 兜底（D151）。
 
 两种使用方式：
 - CLI/本机：`speak(text)` — 合成 + pygame 播放
 - 服务端：`synthesize_bytes(text)` — async 合成返回 mp3 字节（FastAPI 直接 await）
           或 `synthesize_to_file(text, path)` — 同步合成到文件
+
+默认 edge 主用、本地 VITS 兜底：edge 音色更好，本地保证断网也能出声。
+`TTS_BACKEND=local` 则反过来（本地主用，起不来时回落 edge）。
 
 注意：私有 asyncio loop 一旦创建永不 close（Windows Proactor 下
 close 会触发 "Event loop is closed" 警告，历史坑）。
@@ -11,6 +14,7 @@ close 会触发 "Event loop is closed" 警告，历史坑）。
 import asyncio
 import edge_tts
 import tempfile
+import time
 import os
 
 from agent.speech import plain_text
@@ -116,12 +120,166 @@ class TTS:
         await communicate.save(output_path)
 
 
-def build_tts():
-    """按配置建 TTS：默认 edge，`TTS_BACKEND=local` 且模型可用才换本地。
+# ---- 兜底包装（D151）----
+# edge-tts 平时够好，但它是云接口：断网、微软接口抖动时整句就没声。
+# 不给它加重试——重试还是同一条路，失败时该换源。
+FALLBACK_RETRY_SECONDS = 60
 
-    本地不可用（没装 sherpa-onnx、模型没下）时**回落 edge 并打一行警告**——
-    离线播报是个可选增强，不该因为它把整个服务起不来。
-    启动时先合成一句（warmup），把那 0.5 秒的模型加载挪出第一句话。
+
+class FallbackTTS:
+    """先走主后端，失败时切到本地 VITS；接口和 `tts.TTS` 对齐。
+
+    三条约束：
+    - **兜底懒加载**：本地模型只在第一次真正需要时进内存，平时用 edge 不占。
+    - **已经出声的这一轮不重来**：`iter_bytes` 吐出音频后再失败，只能让这一轮
+      断掉；下一轮再走兜底。重头念一遍比断掉更难听。
+    - **熔断 60 秒**：edge 刚失败过就别再等一次连接超时，这段时间直接走本地；
+      过了窗口再试 edge。
+    """
+
+    def __init__(self, primary, backup_factory, retry_seconds=FALLBACK_RETRY_SECONDS):
+        self.primary = primary
+        self._backup_factory = backup_factory
+        self._backup = None
+        self._backup_failed = False
+        self._retry_seconds = retry_seconds
+        self._skip_primary_until = 0.0
+        self._active = primary
+
+    @property
+    def mime(self):
+        """最近一次真正出声的后端的格式（网页响应头要跟着兜底切换）。"""
+        return getattr(self._active, "mime", "audio/mpeg")
+
+    def _backup_client(self):
+        if self._backup is not None:
+            return self._backup
+        if self._backup_failed or self._backup_factory is None:
+            return None
+        try:
+            self._backup = self._backup_factory()
+            return self._backup
+        except Exception as exc:
+            self._backup_failed = True
+            print("⚠️ 本地 TTS 兜底也起不来：%s" % exc)
+            return None
+
+    def _use_backup(self):
+        return time.monotonic() < self._skip_primary_until
+
+    def _on_primary_failure(self, exc):
+        if not self._use_backup():
+            print("⚠️ 主 TTS 失败，%d 秒内改用本地：%s" % (self._retry_seconds, exc))
+        self._skip_primary_until = time.monotonic() + self._retry_seconds
+
+    async def iter_bytes(self, text):
+        if self._use_backup():
+            backup = self._backup_client()
+            if backup is not None:
+                async for chunk in backup.iter_bytes(text):
+                    yield chunk
+                self._active = backup
+                return
+        started = False
+        try:
+            async for chunk in self.primary.iter_bytes(text):
+                started = True
+                yield chunk
+        except Exception as exc:
+            self._on_primary_failure(exc)
+            if started:
+                raise
+            backup = self._backup_client()
+            if backup is None:
+                raise
+            async for chunk in backup.iter_bytes(text):
+                yield chunk
+            self._active = backup
+            return
+        self._active = self.primary
+
+    async def synthesize_bytes(self, text):
+        if self._use_backup():
+            backup = self._backup_client()
+            if backup is not None:
+                data = await backup.synthesize_bytes(text)
+                self._active = backup
+                return data
+        try:
+            data = await self.primary.synthesize_bytes(text)
+        except Exception as exc:
+            self._on_primary_failure(exc)
+            backup = self._backup_client()
+            if backup is None:
+                raise
+            data = await backup.synthesize_bytes(text)
+            self._active = backup
+            return data
+        self._active = self.primary
+        return data
+
+    def synthesize_to_file(self, text, output_path):
+        """同步落文件（CLI 用）。"""
+        data = self._run(self.synthesize_bytes(text))
+        with open(output_path, "wb") as handle:
+            handle.write(data)
+
+    def speak(self, text):
+        """合成并播放（CLI）。后缀按实际格式选，WAV 不会被当成 mp3 打开。"""
+        if not text or not text.strip():
+            return
+        try:
+            data = self._run(self.synthesize_bytes(text))
+            if not data:
+                return
+            suffix = ".wav" if str(self.mime).endswith("wav") else ".mp3"
+            fd, path = tempfile.mkstemp(suffix=suffix)
+            os.close(fd)
+            try:
+                with open(path, "wb") as handle:
+                    handle.write(data)
+                from audio_io import play_audio_file
+                play_audio_file(path)
+            finally:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        except Exception as exc:
+            print("TTS 出错: %s" % exc)
+
+    @staticmethod
+    def _run(coro):
+        """在没有事件循环的同步调用里跑协程（CLI）；有循环就借一个线程。"""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coro).result()
+
+
+def _local_backup_factory():
+    """模型明显不在就返回 None：宁可没有兜底，也别等真失败时才发现起不来。"""
+    try:
+        from adapters import local_tts
+        from config import TTS_LOCAL_MODEL_DIR
+
+        if not local_tts.find_model_file(TTS_LOCAL_MODEL_DIR):
+            return None
+        return local_tts.from_config
+    except Exception:
+        return None
+
+
+def build_tts():
+    """按配置建 TTS：默认 edge + 本地兜底；`TTS_BACKEND=local` 时反过来。
+
+    本地不可用时：
+    - local 主用 → 回落 edge 并打一行警告（服务照常起）；
+    - edge 主用 → 不装兜底，日志里说明一句。
     """
     from config import TTS_BACKEND
 
@@ -135,4 +293,11 @@ def build_tts():
             return client
         except Exception as exc:  # 模型缺失 / 依赖没装 / 加载失败
             print("⚠️ 本地 TTS 不可用，回落 edge-tts：%s" % exc)
-    return TTS()
+        return TTS()
+
+    factory = _local_backup_factory()
+    if factory is None:
+        print("🔈 TTS：edge-tts（本地模型没下，不做兜底）")
+        return TTS()
+    print("🔈 TTS：edge-tts（断网时用本地 VITS 兜底）")
+    return FallbackTTS(TTS(), factory)
