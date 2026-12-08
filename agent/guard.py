@@ -150,15 +150,19 @@ _TASK_ID_TOOLS = frozenset({
 })
 
 
-def _check_task_id(name, task_id, tasks):
+def _check_task_id(name, task_id, tasks, user_text="", bound_task_id=None):
     """`task_id` 是不是当前真的挂着的那条（D153）。
 
-    本地小模型只看得到用户这一句话，把「电费交了」猜成别的任务 id 是常态。
-    这不是「说得不够好」，是**会动错记录**——所以宁可整次不执行、让模型回云端
-    重来，也不能把别的提醒标成完成。
+    本地小模型只看得到用户这一句话，「物业费交了」被它判成「交电费那条完成」
+    是实测过的（2026-12-08，18 条里错这一条）。这不是「说得不够好」，
+    是**会动错记录**——所以宁可整次不执行、让模型回云端重来。
 
-    只拦「id 不存在 / 已完成 / 已取消」；`task_update` 也允许改已完成的记录
-    （用户可能就是想把办完的那条改名）。
+    三道检查：
+    1. id 能转成正整数（`_reminder_ids()` 用 0 表示「没绑」，别放过）；
+    2. 库里真有这条、而且没办完没取消；
+    3. **任务标题在用户这句话里有依据**——这一条防的就是「物业费」串到「交电费」。
+       例外：`bound_task_id`（刚播报的那条提醒）不做标题校验——用户听到提醒后
+       只回一句「办完了」，标题当然不在原话里。
     """
     try:
         tid = int(task_id)
@@ -177,12 +181,24 @@ def _check_task_id(name, task_id, tasks):
     if name != "task_update" and task.get("status") in ("done", "cancelled"):
         return (
             "已忽略：#%d「%s」已经%s了，不用再动它。"
-            % (tid, task.get("title") or "", "完成" if task.get("status") == "done" else "取消")
+            % (tid, task.get("title") or "",
+               "完成" if task.get("status") == "done" else "取消")
         )
+    # 标题核对：不沾边的就不要动。刚播报过的那条除外（用户只回一句「办完了」）。
+    title = str(task.get("title") or "").strip()
+    if title and user_text:
+        if bound_task_id is None or int(bound_task_id or 0) != tid:
+            if not is_grounded(title, user_text):
+                return (
+                    "已忽略：用户这句话里没有提到「%s」，不要动 #%d 这条。"
+                    "如果用户说的是别的提醒，先 task_list 看清楚。"
+                    % (title, tid)
+                )
     return None
 
 
-def guard_write_args(name, args, user_text, today=None, tasks=None):
+def guard_write_args(name, args, user_text, today=None, tasks=None,
+                     bound_task_id=None):
     """在工具执行前清洗参数。
 
     `tasks` 是任务库（可选）。给了它才校验 `task_id`：本地小模型第一轮只看得到
@@ -198,7 +214,8 @@ def guard_write_args(name, args, user_text, today=None, tasks=None):
     text = str(user_text or "")
 
     if name in _TASK_ID_TOOLS and tasks is not None:
-        blocked = _check_task_id(name, cleaned.get("task_id"), tasks)
+        blocked = _check_task_id(name, cleaned.get("task_id"), tasks,
+                                 user_text=text, bound_task_id=bound_task_id)
         if blocked:
             return cleaned, blocked
 

@@ -1647,7 +1647,8 @@ class Assistant:
                     # 写操作先过参数护栏：小模型会凭空补日期、把查询当成写操作
                     args_raw = args
                     args, blocked = guard_write_args(name, args, user_text,
-                                                     tasks=self.tasks)
+                                                     tasks=self.tasks,
+                                                     bound_task_id=task_id)
                     if blocked:
                         # 被拦下的调用不执行，但日志里要看得见：否则「模型凭空建了/改了
                         # 一条任务」和「它根本没提过」在日志上分不出来（2026-11-29 查过）

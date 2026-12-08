@@ -121,6 +121,51 @@ def test_guard_blocks_bad_task_id_type():
     assert blocked
 
 
+def test_guard_blocks_wrong_task_by_title():
+    """「物业费交了」被 2B 判成交电费 #38 完成——标题不沾边必须拦下（D153 实测）。"""
+    assistant = make_assistant()
+    task = assistant.tasks.add("交电费", "2026-12-10T15:00:00", "bill")
+
+    _args, blocked = guard_write_args(
+        "task_complete", {"task_id": task["id"]}, "物业费交了", tasks=assistant.tasks)
+    assert blocked, "标题对不上必须拦下"
+    assert "交电费" in blocked
+    assert assistant.tasks.get(task["id"])["status"] == "pending"
+
+
+def test_guard_allows_title_match():
+    assistant = make_assistant()
+    task = assistant.tasks.add("交电费", "2026-12-10T15:00:00", "bill")
+
+    args, blocked = guard_write_args(
+        "task_complete", {"task_id": task["id"]}, "电费交了", tasks=assistant.tasks)
+    assert blocked is None
+    assert args["task_id"] == task["id"]
+
+
+def test_guard_skips_title_check_for_bound_task():
+    """刚播报的那条提醒，用户只回「办完了」——标题不在原话里也要放行。"""
+    assistant = make_assistant()
+    task = assistant.tasks.add("交电费", "2026-12-10T15:00:00", "bill")
+
+    _args, blocked = guard_write_args(
+        "task_complete", {"task_id": task["id"]}, "办完了",
+        tasks=assistant.tasks, bound_task_id=task["id"])
+    assert blocked is None
+
+
+def test_guard_still_blocks_other_task_when_one_is_bound():
+    """绑了 A 条时去动 B 条，标题又对不上——仍然拦。"""
+    assistant = make_assistant()
+    bound = assistant.tasks.add("交电费", "2026-12-10T15:00:00", "bill")
+    other = assistant.tasks.add("取快递", "2026-12-11T15:00:00", "custom")
+
+    _args, blocked = guard_write_args(
+        "task_complete", {"task_id": other["id"]}, "办完了",
+        tasks=assistant.tasks, bound_task_id=bound["id"])
+    assert blocked, "绑的是另一条，动这条必须拦"
+
+
 def test_guard_without_tasks_does_not_check():
     """老调用方不传 tasks 时行为不变（CLI / 直接调 ProposalService 的路径）。"""
     args, blocked = guard_write_args("task_add", {"title": "交电费"}, "明天提醒我交电费")
