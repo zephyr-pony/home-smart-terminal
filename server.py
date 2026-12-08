@@ -443,10 +443,15 @@ def _update_env(updates):
             output.append(f"{key}={value}")
 
         text = "\n".join(output).rstrip() + "\n"
-        tmp_path = ENV_PATH + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as handle:
+        # **原地写，不用 os.replace**：容器把宿主机 `.env` 以单文件方式挂进来时，
+        # `os.replace` 会换掉 inode，绑定挂载仍指着旧文件——容器里看着改了，
+        # 宿主机那份没动，重启就丢（2026-12-08 实测：PATCH 200 但 `grep .env` 还是旧值）。
+        # 原地写会丢掉「原子替换」的好处，但这个文件只有几十行、发生在人工点保存时，
+        # 不值得为原子性牺牲「真的写进宿主机」。
+        with open(ENV_PATH, "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.replace(tmp_path, ENV_PATH)
+            handle.flush()
+            os.fsync(handle.fileno())
 
 
 def _safe_config():
