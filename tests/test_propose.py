@@ -69,6 +69,29 @@ def test_task_add_dedupes_within_window():
     assert service.tasks.count() == 1
 
 
+def test_task_add_receipt_carries_recur_label():
+    """周期任务的回执必须带「每天/每周X」，否则语音只会念 ISO 串。
+
+    2026-12-08 发现：`tools/tasks.py` 的 `add_task` 一直有 `_recur_label`，
+    但线上走的是 `ProposalService.add_task`，那条漏了——用户听到的是
+    「吃药，时间 2026-12-09T08:00:00」，听不出这是「每天早上八点」。
+    """
+    store = AgentStore(":memory:")
+    service = ProposalService(
+        store, Memory(":memory:"), Items(":memory:"), Tasks(":memory:"), Facts(":memory:")
+    )
+
+    daily = service.add_task("吃药", "2026-12-09T08:00", "custom", recur="daily")
+    assert "每天" in daily, daily
+
+    weekly = service.add_task("开会", "2026-12-09T15:00", "schedule", recur="weekly")
+    assert "每周三" in weekly, weekly
+
+    # 一次性任务不该冒出周期说法
+    once = service.add_task("取快递", "2026-12-11T15:00", "schedule")
+    assert "每天" not in once and "每周" not in once, once
+
+
 def test_fact_store_dedupes_within_window():
     store = AgentStore(":memory:")
     service = ProposalService(

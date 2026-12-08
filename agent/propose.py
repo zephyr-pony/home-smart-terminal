@@ -261,6 +261,12 @@ class ProposalService:
             f"已创建任务 #{task['id']}：{task['title']}，"
             f"时间 {task['due_at'] or '未定'}"
         )
+        # 周期任务必须带上标签：只说「时间 2026-12-09T08:00:00」会让模型念成
+        # 「吃药，时间 2026-12-09T08:00:00」，用户听不出这是「每天早上八点」。
+        # `tools/tasks.py` 的 `add_task` 一直带这个标签，这里漏了（2026-12-08 发现）。
+        label = wording.recur_label(task.get("recur"), task.get("due_at"))
+        if label:
+            message += "，%s" % label
         self._record("task_add", payload, "committed", message, key)
         return message
 
