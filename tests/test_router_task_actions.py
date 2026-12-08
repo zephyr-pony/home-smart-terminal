@@ -37,11 +37,13 @@ class FakeRouter:
         self.pick = pick
         self.calls = []
 
-    def decide(self, text, schemas, allow_extra=(), context=""):
+    def decide(self, text, schemas, allow_extra=(), context="",
+               task_note="", task_tools=()):
         self.calls.append({
             "text": text,
-            "context": context,
+            "context": task_note or context,
             "allow": set(allow_extra or ()),
+            "task_tools": tuple(task_tools or ()),
             "names": [s["function"]["name"] for s in schemas],
         })
         return self.pick
@@ -183,8 +185,49 @@ def test_guard_allows_valid_id():
 
 
 def test_router_payload_keeps_user_text_intact():
-    """清单放 system，用户原话保持不变——那是训练时的输入分布。"""
-    posted = {}
+    """清单放 system、用户原话不变，而且**选中任务工具后**才给清单。
+
+    见 `LocalRouter.decide`：清单里若有「买牛奶」，问「牛奶是什么牌子的」会被
+    拽到 `family_search`（2026-12-08 实测，新旧模型都中，换措辞也没用）。
+    所以第一次不带清单，只有选了要 task_id 的工具才带清单重问。
+    """
+    posted = []
+
+    class Resp:
+        def __init__(self, name):
+            self.name = name
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {
+                "tool_calls": [{"function": {"name": self.name,
+                                             "arguments": "{}"}}]}}]}
+
+    def post(url, json=None, timeout=None):
+        posted.append(json)
+        return Resp("task_complete")
+
+    names = ("task_list", "task_complete")
+    router = local_router.LocalRouter("http://x", set(names), post=post)
+    schemas = [{"type": "function", "function": {
+        "name": n, "parameters": {"type": "object", "properties": {}}}}
+        for n in names]
+
+    router.decide("办完了", schemas, task_note="现在挂着的任务：\n#12 交电费",
+                  task_tools=local_router.TASK_ID_TOOLS)
+
+    assert len(posted) == 2
+    assert "#12 交电费" not in posted[0]["messages"][0]["content"]
+    assert "#12 交电费" in posted[1]["messages"][0]["content"]
+    for body in posted:
+        assert body["messages"][1]["content"] == "办完了"
+
+
+def test_router_sends_task_note_once_for_plain_lookup():
+    """不是任务动作就只问一次，清单根本不发出去。"""
+    posted = []
 
     class Resp:
         def raise_for_status(self):
@@ -192,18 +235,20 @@ def test_router_payload_keeps_user_text_intact():
 
         def json(self):
             return {"choices": [{"message": {
-                "tool_calls": [{"function": {"name": "task_list",
+                "tool_calls": [{"function": {"name": "fact_search",
                                              "arguments": "{}"}}]}}]}
 
     def post(url, json=None, timeout=None):
-        posted.update(json)
+        posted.append(json)
         return Resp()
 
-    router = local_router.LocalRouter("http://x", {"task_list"}, post=post)
+    router = local_router.LocalRouter("http://x", {"fact_search"}, post=post)
     schemas = [{"type": "function", "function": {
-        "name": "task_list", "parameters": {"type": "object", "properties": {}}}}]
-    router.decide("今天有什么提醒", schemas, context="现在挂着的任务：\n#12 交电费")
-    system = posted["messages"][0]["content"]
-    user = posted["messages"][1]["content"]
-    assert "#12 交电费" in system
-    assert user == "今天有什么提醒"
+        "name": "fact_search", "parameters": {"type": "object", "properties": {}}}}]
+
+    pick = router.decide("牛奶是什么牌子的", schemas,
+                         task_note="现在挂着的任务：\n#12 买牛奶",
+                         task_tools=local_router.TASK_ID_TOOLS)
+    assert pick["name"] == "fact_search"
+    assert len(posted) == 1, "不是任务动作只该问一次"
+    assert "买牛奶" not in posted[0]["messages"][0]["content"]

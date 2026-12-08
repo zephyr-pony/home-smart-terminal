@@ -1394,6 +1394,9 @@ class Assistant:
             and not item_id
         )
 
+    # 需要 task_id 的工具：清单只在它选中这几个之后才喂（D153）
+    _TASK_ID_TOOLS = local_router.TASK_ID_TOOLS
+
     def _router_extra_tools(self, device_tool_names):
         """给本地路由的**额外候选**：设备工具 + 登记声纹。
 
@@ -1581,7 +1584,8 @@ class Assistant:
                 router_pick = self.local_router.decide(
                     user_text, schemas,
                     allow_extra=self._router_extra_tools(device_tool_names),
-                    context=self._router_tasks_note())
+                    task_note=self._router_tasks_note(),
+                    task_tools=local_router.TASK_ID_TOOLS)
             if router_pick is not None:
                 data = local_router.tool_call_message(
                     router_pick["name"], router_pick.get("arguments") or {})

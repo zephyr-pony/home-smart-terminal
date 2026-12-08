@@ -108,19 +108,39 @@ class LocalRouter:
         self.cooldown = cooldown
         self._down_until = 0.0
 
-    def decide(self, text, schemas, allow_extra=(), context=""):
+    def decide(self, text, schemas, allow_extra=(), context="", task_note="",
+               task_tools=()):
         """返回 {"name", "arguments", "seconds"} 或 None（不调工具 / 失败）。
 
         `allow_extra` 是本轮额外可选的工具名（设备 MCP 工具：音量、亮度、拍照）。
         它们没进训练集，但 schema 和系统工具长得一样，实测能正确选（2026-12-07）。
         只放宽「能选哪些」，判不出来照样返回 None 交回云端。
 
-        `context` 是任务清单这类**当前状态**（D153）：`task_complete` 这类工具
-        要 `task_id`，不给清单就只能瞎猜。放在 system 里而不是 user——用户原话
-        必须保持原样，那是训练时的输入分布。
+        `task_note` / `task_tools` 处理「需要 task_id 的工具」（D153）。
+        **不能一开始就把任务清单塞进 system**：清单里会有「买牛奶」，用户问
+        「牛奶是什么牌子的」就被拽到 family_search（2026-12-08 实测，新旧模型都中）。
+        所以分两步：
+        1. 先不带清单问一次。不是要动任务，就到此为止，跟以前完全一样；
+        2. 只有它选了 `task_tools` 里的工具，才带着清单重问一次拿 id。
+           第二次如果改选了别的工具，说明清单反而把它带偏了——直接返回 None
+           交回云端，不冒险。
         """
         if time.monotonic() < self._down_until:
             return None
+        first = self._request(text, schemas, allow_extra, "")
+        if first is None:
+            return None
+        name = first.get("name")
+        if not task_note or name not in set(task_tools or ()):
+            return first
+        second = self._request(text, schemas, allow_extra, task_note)
+        if second is None or second.get("name") not in set(task_tools or ()):
+            # 带上清单反而选了别的：说明清单在干扰，不采纳
+            return None
+        return second
+
+    def _request(self, text, schemas, allow_extra, context):
+        """发一次请求，返回 {"name", "arguments", "seconds"} 或 None。"""
         extra = set(allow_extra or ())
         allowed = self.allowed | extra
         tools = [
@@ -163,6 +183,9 @@ class LocalRouter:
             "arguments": arguments if isinstance(arguments, dict) else {},
             "seconds": time.monotonic() - started,
         }
+# 要 task_id 的工具：本地路由只有选中这几个，才需要任务清单（D153）
+TASK_ID_TOOLS = ("task_complete", "task_postpone", "task_cancel",
+                 "task_update")
 
 
 def from_config():

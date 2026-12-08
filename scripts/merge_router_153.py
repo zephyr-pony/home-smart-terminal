@@ -29,9 +29,12 @@ with open(NEW, encoding="utf-8") as fh:
             rows.append(json.loads(line))
 new_count = len(rows) - old_count
 
-# 新数据 159 条相对 426 条偏少，而它们恰是这次要学的东西——重复两遍，
-# 避免被旧数据淹没（旧数据里「电费交了」都标 task_list）。
-boost = rows[old_count:] * 2
+# 新数据 159 条相对 426 条偏少，而它们恰是这次要学的东西——要加权。
+# 但**不能加太多**：×2（即新数据占 43%）时任务类工具占到全量 45%，模型变得
+# 「什么都想选任务工具」，45 条评测掉了「牛奶是什么牌子的」（判成 family_search，
+# 2026-12-08 实测；同一句在旧模型上是 fact_search）。
+# 所以只保留一份新数据：426 + 159 = 585，新数据占 27%，任务类降到 36%。
+boost = rows[old_count:]
 rows = rows[:old_count] + boost
 
 random.seed(7)

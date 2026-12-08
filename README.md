@@ -51,19 +51,23 @@
 
 ## 演进方向：家庭生活 Agent
 
-当前系统正在从「记忆 + 提醒」向「家庭生活 Agent」演进：能理解家庭实体、主动追问消歧、接入本地生活服务和 RAG 知识库，并逐步支持小程序、App、ESP32 等终端。
+当前系统正在从「记忆 + 提醒」向「家庭生活 Agent」演进：已经能理解家庭实体、主动追问消歧、
+接入本地生活服务（公交/换乘/到站、限行、快递、油价、空气、药品、台风）和文档知识库（说明书/保修单），
+并逐步支持小程序、App 等更多终端。
 
 完整计划、数据模型、分阶段任务和待决策事项见 **[docs/ROADMAP.md](docs/ROADMAP.md)**。
 
 近期重点：
 
-1. 设备语音真机剩下的验收（5 米唤醒、AEC 对比、断网恢复、续航、遮镜头），修固件重连
-2. 语音延迟：只剩流式 ASR 和付费流式 TTS 两条路（D98），先不动「说什么」（D43）
-3. 备份：从异地（OneDrive）取回来恢复的演练，以及 HA 新传感器到位后的事件验证
-4. 之后才是 RAG（等 Paperless 有文档）、多空间认人、Android App
+1. 设备真机剩下几项：遮住镜头 / 连拍两张要有失败提示、待机屏肉眼确认、续航、WiFi 侧断网恢复
+   （唤醒、多轮、打断、拍照整链、提醒绑定、声纹、容器重启/断电重连都已在真机验过）
+2. 连续 24 小时不涨内存、不断连
+3. 语音延迟：只剩流式 ASR 和付费流式 TTS 两条路（D98），先不动「说什么」（D43）
+4. 本地第一轮路由（D137–D153）：14 工具版已稳定；「完成 / 改期 / 取消 / 改任务」那一版在训练与验收
+5. 之后才是 RAG 扩充（说明书已上线，政策/社区公告往后）、多空间认人、Android App
 
 > 当前状态：语音终端（ESP32 + 自建语音服务）已在真机跑起来，服务跑在家庭服务器（Ubuntu Server + Docker）上，
-> 备份加密后每天同步一份到异地；Web 控制台与 CLI 继续维护；Android App 与 RAG 延后。
+> 备份加密后每天同步一份到异地；Web 控制台与 CLI 继续维护；Android App 与多空间认人延后。
 > 配置页只允许白名单字段写入本地 `.env`，密钥不会返回前端；保存后重启服务端生效。
 
 ### 设计取向
@@ -90,9 +94,12 @@ Agent：LLM 按 function calling 自主决策调哪个工具
    ├─ time_now / calc / lunar_calendar → 时刻与日期推算、算术、农历
    ├─ file_read / run_python / run_shell / web_search / web_fetch → 通用能力
    ├─ printer_print                  → 上传的文件出纸（确认后）
+   ├─ doc_*                          → 说明书 / 保修单检索（带文件名和第几页）
+   ├─ bus_* / transit_route / traffic_restriction / express_track / fuel_price …
+   │                                 → 公交到站、换乘、限行、快递、油价等本地生活数据
    ├─ home_* / camera_look           → 家庭设备查询控制、设备拍照（终端带摄像头时）
    ↓
-回答（文字 + Edge TTS 语音；设备在线时直接推到客厅音响）
+回答（文字 + 语音：默认 Edge TTS，断网时本地 VITS 兜底；设备在线时直接推到客厅音响）
 ```
 
 ## 环境要求
@@ -100,7 +107,7 @@ Agent：LLM 按 function calling 自主决策调哪个工具
 - Windows（CLI / 开发）或 Linux（服务端、打印）
 - Python 3.9+
 - 麦克风 + 音箱（语音链路需要；只聊天可以不要）
-- 网络（Edge TTS 需联网；LLM 可用本机服务）
+- 网络（Edge TTS 与 LLM 需联网；LLM 可用本机服务，断网时出声走本地 VITS）
 - Docker（可选，长期部署推荐：Linux 镜像，打印走 CUPS）
 
 ## 快速开始
@@ -428,6 +435,11 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `PENDING_ACTION_TTL_SECONDS` | `1800` | 待澄清动作过期时间（秒） |
 | `PROPOSAL_DEDUPE_SECONDS` | `300` | 相同写提案的去重窗口（秒） |
 | `CONFIRM_WRITE_ACTIONS` | `0` | 弱模型模式：`0` 关闭 / `1` 所有写操作先确认 / `tasks` 只确认任务。开启后同时拦下「没调工具却说已记好」 |
+| `LOCAL_ROUTER_ENABLED` | `0` | 本地第一轮路由（D137）：先问微调过的 2B「该调哪个工具」，命中就跳过云端决策轮。默认关 |
+| `LOCAL_ROUTER_URL` | `http://127.0.0.1:18084/v1/chat/completions` | 本地路由的 OpenAI 兼容端点（llama.cpp） |
+| `LOCAL_ROUTER_TIMEOUT` | `1.5` | 等本地路由的超时（秒）。冷启动约 1.4 秒，服务器上建议 2.5；设太小会必然超时并触发 60 秒冷却 |
+| `LOCAL_ROUTER_TOOLS` | 14 个核心工具 | 必须和模型训练时的工具集合一致；新增 / 改名要重训（D132–D135、D153） |
+| `TOOL_SCHEMA_SLIM` | `0` | 把工具描述压到第一句，省约 40% prompt，但实测掉准确率（D150），默认关 |
 | `SAMPLE_RATE` | `16000` | 录音采样率 |
 | `CHUNK_SIZE` | `1024` | 音频块大小 |
 | `MAX_RECORD_SECONDS` | `15` | CLI 最长录音时长（秒） |
@@ -540,7 +552,7 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
         顶栏    时间 + 天气（现在温度、体感、今天高低温、降水概率、风力；点开三天预报）
         今天    到期/逾期任务和物品，直接「办好了 / 挪明天 / 不用了 / 扔了」
         家里    门锁状态与电量（猫眼电量低于 20% 时末尾补「猫眼 11%」）、室内温湿度（灯全关或全离线时末尾补一句「灯全关着」）、打印机
-        最近    最近几条记忆和打印记录
+        最近    这个家刚才发生了什么：门锁/灯这类设备事件 + 提醒念过的几句，按时间倒序（D101）
         右下角气泡或「按住说话」进聊天；提醒到达时顶部浮一条，不切页面也能处理
 聊天    文字 / 语音对话，保留 SSE 提醒（手机整屏，宽屏右侧抽屉）
 概览    记忆 / 物品 / 任务 / 事实 / 实体数量，到期提醒
@@ -616,19 +628,19 @@ Web Push 也走同一个入口（见上一节）。
 ├── main.py          # CLI 入口（含唤醒词常驻模式）
 ├── wake_word.py     # 唤醒词解析
 ├── assistant.py     # 核心编排和 Agent loop（软提醒注入、回复校验、提醒措辞）
-├── tools.py         # OpenAI function calling 工具注册
+├── tools/           # OpenAI function calling 工具注册（按领域分文件，__init__ 聚合）
 ├── server.py        # FastAPI 服务端：启动/依赖/提醒循环/设备语音，路由在 api/
-├── api/             # 从 server.py 拆出的路由组（views 看板统计 / data 列表增删 / settings 配置推送）
+├── api/             # 从 server.py 拆出的路由组（views 看板统计 / data 列表增删 / settings 配置推送 / chat 会话）
 ├── config.py        # 集中配置（从 .env 加载）
 ├── audio_io.py      # PyAudio 录音与 pygame 播放
 ├── stt.py           # FunASR SenseVoice 语音识别
 ├── llm.py           # OpenAI 兼容 LLM 交互
 ├── memory.py        # SQLite FTS5 中文记忆检索
-├── items.py         # SQLite 物品管理（名称/到期日）
-├── tts.py           # Edge TTS 语音合成
-├── agent/           # 澄清 / 提案 / 确认 / 护栏 / 回复校验 / 蒸馏 / 画像提炼 / 设备巡检
-├── domain/          # 领域层：实体 / 待澄清 / 提案 / 任务 / 事实 / 空间 / 打印 / 对话记录
-├── adapters/        # Home Assistant、打印机（CUPS）、文档、命令、上网、设备语音、小智 MCP
+├── items.py         # SQLite 物品管理（名称/到期日/规格/品类/存放）
+├── tts.py           # TTS：edge 为主，本地 VITS 兜底（D151）
+├── agent/           # 澄清 / 提案 / 确认 / 护栏 / 回复校验 / 蒸馏 / 画像提炼 / 小票 / 期限 / 限行 / 技能 / 子任务
+├── domain/          # 领域层：实体 / 待澄清 / 提案 / 任务 / 事实 / 空间 / 打印 / 对话 / 文档 / 声纹
+├── adapters/        # Home Assistant、打印机（CUPS）、文档、命令、上网、设备语音、小智 MCP、高德、生活数据
 ├── static/index.html # Web 客户端（单文件，无构建）
 ├── infra/           # 部署件：ESP32 固件补丁、Ubuntu 部署、一键安装盘（小智服务端补丁已停用，只作回退）
 ├── docs/            # ROADMAP、changes、设备语音/备份/提醒等文档
@@ -636,11 +648,15 @@ Web Push 也走同一个入口（见上一节）。
 │   ├── backup.py             # 数据备份 / 校验 / 恢复（见 docs/backup.md）
 │   ├── backup_docker.py      # 命名卷备份 / 恢复（容器里走 sqlite 热备）
 │   ├── doctor.py             # 启动前自检（配置 / 目录 / 端口 / 可选模块）
+│   ├── deploy_server.sh      # 服务器部署：拉代码 → 重建镜像 → 健康检查 → 自动评测（失败回滚）
 │   ├── eval_accuracy.py      # 45 条固定评测集（真模型，不进 pytest；--json 存结果）
 │   ├── eval_compare.py       # 两次评测结果的对比（纯计算，有 pytest）
 │   ├── eval_diff.py          # 命令行对比：before.json after.json，有回归才退出 1
+│   ├── fetch_asr_model.py    # 下设备链路的 ASR / VAD / 声纹模型
+│   ├── fetch_tts_model.py    # 下本地 VITS 兜底模型（走 hf-mirror）
 │   ├── fake_camera_device.py # 假设备：无硬件验摄像头整条链
 │   ├── device_soft_test.py   # 整链软测试：合成语音走真实链路，五个场景带断言
+│   ├── device_serial.py      # 真机串口只读日志（插在服务器上时看状态）
 │   ├── xiaozhi_probe.py      # 单句探针：合成一句话 → 小智协议 → 打印识别与回答
 │   └── record_diagnostic.py  # 手工录音/播放诊断（不参与 pytest）
 ├── tests/           # pytest 自动化测试
@@ -661,8 +677,9 @@ Web Push 也走同一个入口（见上一节）。
 
 ## 技术栈
 
-- **语音识别**：[FunASR](https://github.com/modelscope/FunASR) SenseVoice（中文识别率优于 Whisper，CPU 可实时）
-- **语音合成**：Edge TTS（微软神经网络语音，免费）
+- **语音识别**：[FunASR](https://github.com/modelscope/FunASR) SenseVoice（中文识别率优于 Whisper，CPU 可实时）；
+  设备链路走 sherpa-onnx 的同一个模型（int8，常驻约 400MB）
+- **语音合成**：默认 Edge TTS（微软神经网络语音，音色好）；本地 VITS 做断网兜底（D145/D151）
 - **大模型**：任意 OpenAI 兼容服务（llama.cpp / LM Studio / OneAPI 网关 / 云端 API），需支持 function calling
 - **记忆存储**：SQLite FTS5（中文逐字空格化实现任意子串检索，零依赖）
 - **家庭设备**：Home Assistant（小米官方集成）+ 本地 REST / WebSocket；语音终端走自建小智服务端
@@ -716,18 +733,29 @@ Web Push 也走同一个入口（见上一节）。
 - [x] 画像里的习惯动态化（D99）：7 天滑动窗口判定，习惯久了不出现自动退场，说过的偏好不动
 - [x] 多终端（D100）：位置表（`/api/devices`）、晚间兜底只念卧室、几台同时被唤醒时先醒的应答
 - [x] LLM 用量与花费：每次调用记 token / 耗时（`data/usage.jsonl`），概览页按天看，填了单价就折算成钱
+- [x] 本地生活（D106/D107/D111/D112）：公交线路/站点/换乘、实时到站、限行政策 + 按车牌算路、车辆登记，
+  以及快递 / 油价 / 药品 / 台风 / 空气 / 条码；接口不可用时退让 `web_search`（D113）
+- [x] 文档知识库（D105）：说明书 / 保修单上传或按型号下载 → 解析（PDF 文字层优先，扫描件 RapidOCR）
+  → 切块进 FTS5；回答带「文件名 · 第 N 页」；真机验收通过
+- [x] 小票 → 物品表（D103/D108）：认品项与规格，按品类 / 用量算期限（食材按天、日用品按更换周期），
+  预览可改完再记上；价格按单品进流水，可比价
+- [x] 本地 TTS（D145/D149/D151）：sherpa-onnx VITS 做 edge 失败后的兜底，断网也能出声；
+  小喇叭做了高通 + 抬 1–3kHz + 响度归一的适配，Opus 编码从 `voip` 换成 `lowdelay`
+- [x] 本地第一轮工具路由（D137–D141）：微调过的 2B 先决定调哪个工具，默认关；
+  14 工具版在 45 条评测上 45/45，决策 0.1–0.4 秒
+- [x] 备份恢复演练：从异地（OneDrive）取回加密包 → 解密 → 恢复 → 逐项比对（2026-12-02）
 
 下一步：
 
-- [ ] 设备真机剩下几项：5 米唤醒、AEC 对比、断网恢复、续航、遮镜头/连拍、24 小时稳定
-- [ ] 固件重连 bug：`keepalive.patch` 只在待机态重试，连不上会停在报错态（要重新编译烧录）
+- [ ] 设备真机剩下几项：遮镜头 / 连拍两张（失败要如实说，不编内容）、待机屏肉眼确认、续航、WiFi 侧断网恢复
+- [ ] 连续 24 小时稳定：内存不涨、不断连、`dropped_events` 不异常
 - [ ] 软提醒真机验收：聊到相关话题时是否顺口提、白天是否不再播报、20:30 是否兜底
-- [ ] 门锁异常 / 门未关真机验证（异常事件 6 天未触发过，目前只有单测）
-- [ ] 传感器事件（水浸 / 烟感 / 门磁）真机验证
-- [ ] 从异地备份（OneDrive）取回来解一次：验证「盘坏了也能恢复」
+- [ ] 门锁异常 / 门未关真机验证（异常事件还没被真实触发过，目前只有单测）
+- [ ] 传感器事件（水浸 / 烟感 / 门磁）真机验证，等传感器到位
+- [ ] 本地路由「完成 / 改期 / 取消 / 改任务」那一版（D153）：代码和护栏已就绪，模型还在训练与验收；
+  **训完之前不要把这四个工具加进 `LOCAL_ROUTER_TOOLS`**
 - [ ] Android App / 小程序
-- [ ] 记忆分层 + RAG + 地图/公交（延后）
-- [ ] 多空间认人：声纹/设备归属 → `space_id`（手动路由已就绪，见 D71），再做多家庭成员权限
+- [ ] 多空间认人：声纹 / 设备归属 → `space_id`（手动路由已就绪，见 D71），再做多家庭成员权限
 - [ ] 本地兜底（D97）：连接失败切本地模型并明说——方向已定，先搁置
 - [ ] 更远：菜谱推荐、蓝牙音箱联动、图像连续理解（单张已支持）
 

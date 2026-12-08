@@ -30,10 +30,12 @@ class FakeRouter:
         self.extras = []
         self.contexts = []
 
-    def decide(self, text, schemas, allow_extra=(), context=""):
+    def decide(self, text, schemas, allow_extra=(), context="",
+               task_note="", task_tools=()):
         self.seen.append((text, [s["function"]["name"] for s in schemas]))
         self.extras.append(set(allow_extra or ()))
-        self.contexts.append(context)
+        # 记下「清单是在哪一步给的」：None 表示这一轮没要清单
+        self.contexts.append(task_note if task_note else "")
         return self.pick
 
 

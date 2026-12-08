@@ -63,7 +63,7 @@
 | `api/settings.py` | 系统配置与 Web Push 路由（`/api/config`、`/api/push/*`） |
 | `api/chat.py` | 会话路由：`/api/ask`、`/api/chat`、`/api/voice`、`/v1/chat/completions`（2026-12-02 从 server.py 搬出） |
 | `assistant.py` | 核心编排 + 手写 Agent loop；CLI 与服务端共用 |
-| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `bus` / `life` / `channels`，`__init__.get_all_tools` 聚合 |
+| `tools/` | OpenAI function calling 工具注册表（schema + execute），按领域分文件：`common` / `memory` / `tasks` / `items` / `facts` / `search` / `home` / `utility` / `bus` / `life` / `local` / `rules` / `docs` / `channels`，`__init__.get_all_tools` 聚合（按 store 与 Key 决定注册哪些，15–57 个） |
 | `llm.py` | OpenAI 兼容 `/chat/completions` 客户端（带 tools） |
 | `memory.py` | 记忆库：SQLite FTS5 + 中文逐字空格化检索 |
 | `items.py` | 物品库：SQLite（名称 / 到期日 / 提醒状态，D103 起还存规格、品类、储存方式、处理动作） |
@@ -110,9 +110,13 @@
 ### 规划中的模块
 
 - `adapters/`：已有 `home.py` / `home_ws.py`（Home Assistant）、`mcp_endpoint.py`（外部 MCP）、
-  `device_ws.py` / `device_asr.py` / `device_vad.py` / `device_audio.py`（自建设备语音，D96）；
-  CLI 入口仍在 `main.py`、Web/API 在 `server.py`，尚未迁进 `adapters/`；MQTT 未做。
-- `rag/`：文档接入、分块、embedding、检索。
+  `device_ws.py` / `device_asr.py` / `device_vad.py` / `device_audio.py` / `opus_codec.py`（自建设备语音，D96）、
+  `amap.py`（高德）、`bus_realtime.py` / `apizero.py`（生活数据）、`documents.py` / `doctext.py`（文档解析）、
+  `shell.py` / `shell_worker.py`（降权执行通道）、`web.py`（搜索抓页面）、`local_tts.py` / `local_router.py`；
+  CLI 入口仍在 `main.py`、Web/API 在 `server.py`（路由已拆进 `api/`），尚未迁进 `adapters/`；MQTT 未做。
+- `rag/`：**没有这个包，也不打算建**（D105）。文档知识库的分工是
+  `adapters/doctext.py` → `domain/docs.py`（`docs.db` + FTS5）→ `agent/docs.py` → `tools/docs.py`，
+  **关键词检索，不用向量**。真到上千份、关键词开始漏召回，才按 D69 的 B 步上 `sqlite-vec`。
 
 ## 运行
 
