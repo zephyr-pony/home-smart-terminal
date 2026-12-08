@@ -495,6 +495,9 @@ def test_config_update_writes_env(monkeypatch, tmp_path):
         "# comment\nTTS_VOICE=old\nLLM_API_KEY=secret\n", encoding="utf-8"
     )
     monkeypatch.setattr(server, "ENV_PATH", str(env_path))
+    # 配置写的是覆盖文件，不是 .env —— 后者在容器里属于另一个 uid
+    override = tmp_path / "config-override.env"
+    monkeypatch.setattr(server, "CONFIG_OVERRIDE_PATH", str(override))
 
     client = TestClient(server.app)
     response = client.patch(
@@ -505,19 +508,21 @@ def test_config_update_writes_env(monkeypatch, tmp_path):
 
     assert response.status_code == 200
     assert response.json()["restart_required"] is True
-    text = env_path.read_text(encoding="utf-8")
-    assert "# comment" in text
-    assert "TTS_VOICE=zh-CN-YunxiNeural" in text
-    assert "REMINDER_DAYS=5" in text
-    assert "LLM_API_KEY=secret" in text
+    written = override.read_text(encoding="utf-8")
+    assert "TTS_VOICE=zh-CN-YunxiNeural" in written
+    assert "REMINDER_DAYS=5" in written
+    # 密钥绝不进覆盖文件
+    assert "LLM_API_KEY" not in written
+    # 原 .env 一个字没动
+    assert env_path.read_text(encoding="utf-8") == (
+        "# comment\nTTS_VOICE=old\nLLM_API_KEY=secret\n")
 
 
 def test_config_tts_backend_accepts_known_choices_only(monkeypatch, tmp_path):
     """`TTS_BACKEND` 是枚举，写错一个词就得整台机器没声音（D154）。"""
     monkeypatch.setattr(server, "API_TOKEN", "secret")
-    env_path = tmp_path / ".env"
-    env_path.write_text("TTS_BACKEND=edge\n", encoding="utf-8")
-    monkeypatch.setattr(server, "ENV_PATH", str(env_path))
+    override = tmp_path / "config-override.env"
+    monkeypatch.setattr(server, "CONFIG_OVERRIDE_PATH", str(override))
     client = TestClient(server.app)
 
     ok = client.patch(
@@ -526,7 +531,7 @@ def test_config_tts_backend_accepts_known_choices_only(monkeypatch, tmp_path):
         json={"values": {"TTS_BACKEND": "offline"}},
     )
     assert ok.status_code == 200
-    assert "TTS_BACKEND=offline" in env_path.read_text(encoding="utf-8")
+    assert "TTS_BACKEND=offline" in override.read_text(encoding="utf-8")
 
     bad = client.patch(
         "/api/config",
@@ -534,8 +539,8 @@ def test_config_tts_backend_accepts_known_choices_only(monkeypatch, tmp_path):
         json={"values": {"TTS_BACKEND": "ofline"}},
     )
     assert bad.status_code == 400
-    # 写失败不能把 .env 改成半截
-    assert "TTS_BACKEND=offline" in env_path.read_text(encoding="utf-8")
+    # 写失败不能把覆盖文件改成半截
+    assert "TTS_BACKEND=offline" in override.read_text(encoding="utf-8")
 
 
 def test_config_fields_match_frontend():

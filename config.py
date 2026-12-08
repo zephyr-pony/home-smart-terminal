@@ -8,6 +8,15 @@ import os
 from dotenv import load_dotenv
 
 load_dotenv()
+# 网页「设置」保存的配置写在这份覆盖文件里（数据卷上），**优先于 `.env`**。
+# 为什么不写回 `.env`：容器里那份属于另一个 uid，单文件挂载既读不了也写不了
+# （2026-12-08 踩过：PATCH 200 但宿主机 `.env` 没变、重启即丢）。
+# `override=True` 让这里的键盖住 `.env` 里的同名字段。
+_CONFIG_OVERRIDE = os.environ.get("CONFIG_OVERRIDE_PATH") or os.path.join(
+    os.environ.get("DATA_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "data"),
+    "config-override.env")
+load_dotenv(_CONFIG_OVERRIDE, override=True)
 
 
 def _get(key, default):

@@ -346,11 +346,19 @@ stt_lock = asyncio.Semaphore(1)
 _tmp_dir = None
 
 # 本地 .env（系统配置页只写白名单字段）
-# `.env` 的路径：默认在代码旁边（本机跑），容器里由环境变量指向被挂载进来的那份。
-# 不挂载的话，网页「设置」里改的配置会写进容器自己的临时文件——重启就丢，
-# 宿主机那份根本没动（2026-12-08 实测踩到：PATCH 返回 200 但 `grep .env` 没变）。
+# `.env` 的路径：默认在代码旁边（本机跑）。容器里没有可写的 `.env`（宿主机那份
+# 是 xiaoma:xiaoma 600，容器进程是另一个 uid，挂了也读不了/写不了），所以网页
+# 「设置」改的配置写进数据卷上的覆盖文件，启动时它优先于 `.env`。
+# 2026-12-08 实测踩到：以前 `_update_env` 直接写 `/app/.env`（容器内临时文件），
+# PATCH 返回 200，但重启就丢、宿主机那份根本没动。
 ENV_PATH = os.environ.get("ENV_PATH") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), ".env")
+# 网页保存的配置落在哪：数据卷里跟着备份走，重建容器不丢。
+# 只用 `ENV_PATH` 的键覆盖 `.env`，不在这个文件里写密钥。
+CONFIG_OVERRIDE_PATH = os.environ.get("CONFIG_OVERRIDE_PATH") or os.path.join(
+    os.environ.get("DATA_DIR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "data"),
+    "config-override.env")
 _config_lock = threading.Lock()
 
 CONFIG_FIELDS = {
@@ -421,11 +429,17 @@ def _coerce_config_value(key, value):
 
 
 def _update_env(updates):
-    """把白名单配置写回本地 .env，保留注释和其他行。"""
+    """把白名单配置写进覆盖文件（`CONFIG_OVERRIDE_PATH`），不碰 `.env`。
+
+    为什么不写 `.env`：容器里那份是宿主机 `xiaoma:xiaoma 600`，容器进程是另一个
+    uid，单文件挂载后既读不了也写不了；不挂载则写进容器临时文件、重启就丢。
+    写数据卷上的覆盖文件两头都能用：属主正确、跟着 `/data` 一起备份，
+    本机跑时也只是多一个小文件。
+    """
     with _config_lock:
         lines = []
-        if os.path.exists(ENV_PATH):
-            with open(ENV_PATH, "r", encoding="utf-8") as handle:
+        if os.path.exists(CONFIG_OVERRIDE_PATH):
+            with open(CONFIG_OVERRIDE_PATH, "r", encoding="utf-8") as handle:
                 lines = handle.read().splitlines()
 
         remaining = dict(updates)
@@ -443,12 +457,12 @@ def _update_env(updates):
             output.append(f"{key}={value}")
 
         text = "\n".join(output).rstrip() + "\n"
-        # **原地写，不用 os.replace**：容器把宿主机 `.env` 以单文件方式挂进来时，
-        # `os.replace` 会换掉 inode，绑定挂载仍指着旧文件——容器里看着改了，
-        # 宿主机那份没动，重启就丢（2026-12-08 实测：PATCH 200 但 `grep .env` 还是旧值）。
-        # 原地写会丢掉「原子替换」的好处，但这个文件只有几十行、发生在人工点保存时，
-        # 不值得为原子性牺牲「真的写进宿主机」。
-        with open(ENV_PATH, "w", encoding="utf-8") as handle:
+        folder = os.path.dirname(CONFIG_OVERRIDE_PATH)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        # 原地写：这份文件自己持有，没有绑定挂载的 inode 问题；顺手 fsync，
+        # 免得断电丢最后一次保存（这台机器刚出过 Kernel-Power 41）。
+        with open(CONFIG_OVERRIDE_PATH, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
