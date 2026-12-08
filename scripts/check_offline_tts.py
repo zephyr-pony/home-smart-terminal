@@ -38,27 +38,37 @@ def main():
     print("后端 =", type(client).__name__)
 
     text = "峰哥，现在中午一点，今天没有别的提醒了。"
-    t0 = time.monotonic()
-    first = None
-    chunks = []
-    async for chunk in client.iter_bytes(text):
-        if first is None:
-            first = time.monotonic() - t0
-        chunks.append(chunk)
-    total = time.monotonic() - t0
 
-    data = b"".join(chunks)
-    print("首包 %.2fs  整句 %.2fs  %d 字节  mime=%s" % (
-        first or -1, total, len(data), client.mime))
+    async def run_once(value):
+        t0 = time.monotonic()
+        first = None
+        chunks = []
+        async for chunk in client.iter_bytes(value):
+            if first is None:
+                first = time.monotonic() - t0
+            chunks.append(chunk)
+        return b"".join(chunks), first, time.monotonic() - t0
 
-    head = data[:12]
+    data, first, total = asyncio.run(run_once(text))
+    print("首包 %.2fs  整句 %.2fs  %d 字节" % (
+        first if first is not None else -1, total, len(data)))
+
+    # 注意 `iter_bytes` 给的是**设备链路**格式：WAV 原始字节，交给 device_audio
+    # 转 Opus；网页那条走 `synthesize_bytes`，出的是 mp3 + audio/mpeg。
     if data.startswith(b"RIFF"):
-        print("格式: WAV ✅（离线链路没走 ffmpeg 也能出声）")
+        print("设备链路格式: WAV ✅")
     elif data.startswith(b"ID3") or data[:1] == b"\xff":
-        print("格式: MP3 ✅")
+        print("设备链路格式: MP3 ✅")
     else:
-        print("格式: 未知 ❌ %r" % head)
+        print("设备链路格式: 未知 ❌ %r" % data[:12])
         return 1
+
+    web = asyncio.run(client.synthesize_bytes("网页链路也要能出声。"))
+    print("网页链路: %d 字节 mime=%s %s" % (
+        len(web), client.mime,
+        "✅" if (client.mime == "audio/mpeg" and web[:3] == b"ID3")
+        or (client.mime == "audio/wav" and web.startswith(b"RIFF"))
+        else "❌ 格式与 mime 不符"))
 
     # 真正断网再测一遍：堵死 socket 之后还能不能再合成
     original, original_ex = _block_network()

@@ -767,6 +767,8 @@ CLI 仍是 `main.py`，Web/API 仍以 `server.py` 为入口，但**路由已按�
 
 | D153 | 「完成/改期/取消/改任务」交给 2B：**代码和护栏已就绪，模型还没训完**（2026-12-08） | 目标是把 `task_complete` / `task_postpone` / `task_cancel` / `task_update` 也放进本地路由白名单。**D141 当年留了一句「除非先给路由喂当前任务清单」**——这次就是补上那句话：`Assistant._router_tasks_note()` 把还挂着的任务（`pending`/`reminded`，最多 8 条，格式 `#38 交电费（2026-12-10T15:00:00）`）写进 system 末尾喂给路由，`LocalRouter.decide(context=...)` 拼在 system 后面（**用户原话不动**，那是训练分布）。**护栏 fail-closed**：`guard_write_args(tasks=...)` 校验 `task_id` 真在当前清单里，不存在/已完成/已取消就整次不执行（`agent/guard.py` 的 `_TASK_ID_TOOLS` / `_check_task_id`）——2B 猜错 id 会把**别的提醒**标成完成，这比多跑一轮云端糟得多。**实测验证了一个关键事实**：只改白名单不重训没有用，2B 从没见过这 4 个工具，给了清单也只会选 `task_list`；「电费改成账单」甚至被判成 `task_add`（会新建一条重复任务）。所以必须重训。**训练数据**：`scripts/gen_router_tasks_data.py` 生成 159 条（含 18 条「清单里没有」的负例、12 条「问句不该动」的负例，每条再换 2 份清单防背 id），混进旧 426 条加倍成 744 条；`train_lora.py` 改 `build_example` 支持 `context`。训练从 `adapter_s14b` warm start、QLoRA 2 轮、lr 5e-5。**进度**：3070 训练启动后整机掉线（Tailscale offline），未完成；已把服务器 `.env` 回滚到 14 工具（`LOCAL_ROUTER_TOOLS` 由 `.env` 覆盖代码默认值——这点也踩到了）。重跑命令见 `scripts/merge_router_153.py` 与 `dump_router_schema.py`。**注意**：`LOCAL_ROUTER_TOOLS` 在服务器 `.env` 里写死了旧值，改代码默认值不会生效，必须同时改 `.env` 并 `--force-recreate`。 |
 
+| D154 | 离线 TTS 开关：**`TTS_BACKEND=offline` 只走本地、绝不联网**（2026-12-08 用户定） | 目标是把「断网也能用」做完，不是停在「有兜底」。改了三处：① **新增 `offline` 档位**——直接返回本地 VITS，连 `FallbackTTS` 都不包，**不试 edge**，所以没有被连接超时拖住的风险；模型起不来时**启动即抛 `RuntimeError`**（不像 `local` 档位回落 edge），因为「答应离线可用却偷偷走网络」比当场起不来更糟。② **edge 连接超时可配**（`TTS_EDGE_CONNECT_TIMEOUT`，默认 4 秒，出厂 10 秒）。③ 网页「设置」里 `TTS_BACKEND` 变成下拉框（`choice` 型配置项，服务端白名单校验枚举，写错一个词直接 400 而不是把 `.env` 改坏）。**实测**（容器里把 socket.connect 全堵死模拟真断网）：`offline` 档位首包 **1.37s**、设备链路出 WAV、网页链路出 mp3 + `audio/mpeg`、**断网后再合成正常**；`edge` 档位断网时兜底总耗时 **1.68s**。**一个被推翻的担心**：原以为断网要干等 `connect_timeout` 10 秒，实测真断网是 DNS 立刻失败（**0.03s**），4 秒那个值只在「域名能解析、TCP 连不上」的半断网/弱网下才起作用，所以调小是保险不是必需。验证脚本：`scripts/check_offline_tts.py`（堵网络）与 `scripts/check_tts_outage.py`（量兜底耗时）。另加 `tests/test_server.py::test_config_fields_match_frontend` 守卫：前后端配置表不同步就红（以前只靠 AGENTS.md 的约定）。 |
+
 ## 10.1 搁置项与触发条件（2026-11-28）
 
 一次外部评审列了六条，P0（执行通道降权 + 外部内容标注 + 危险命令确认）已落地（D86）。
@@ -817,23 +819,34 @@ CLI 仍是 `main.py`，Web/API 仍以 `server.py` 为入口，但**路由已按�
    重连成功要自己 `DismissAlert()`）。**WiFi 侧断网还没条件测**。
 4. **语音延迟**（D98 / D102）：流式 ASR 与付费流式 TTS 2026-12-02 实测过——ASR 持平（0.71s vs 0.76–0.9s）、不换；TTS 首包能从 1.0s 降到 0.22s，但要 1 元/万字符（约 10–15 元/月）且**没有免费额度**，暂不接。schema 精简与首句切句实测无收益，已划掉。原则仍是只动「怎么说」（D43）。
    本地第一轮路由已把决策轮压到 0.1–0.4 秒，**端到端的大头变成云端组织回答那一轮**。
-5. **本地路由「任务动作」版（D153）**：**训完了、验证了，结论是不采用**（2026-12-08）。
+5. **本地路由「任务动作」版（D153）**：**闭环了，结论是不采用**（2026-12-08）。
    清单喂入 + `task_id` 护栏（fail-closed，含标题核对）已落地并部署，这部分保留；
-   但重训的 18 工具模型伤了 `fact_search`（「牛奶是什么牌子的」→ `family_search`，
-   旧模型同一句 6/6 全对），45 条 **44/45**，且比上一版差。而且**训练里出现了
-   `Kernel-Power 41` 断电**（三次，都是 GPU 满载训练时），机器硬件要先查。
-   所以模型回退到 `m5-sft-v2-q4km.gguf`、`LOCAL_ROUTER_TOOLS` 回 14 个。
+   但重训的 18 工具模型伤了 `fact_search`，45 条 **44/45**，比上一版差。
+   **补做了 10 倍重复验证**（`scripts/ab_router_models.py`，每句 10 次、temperature 0.3）：
+
+   | 测试 | 旧模型 | 新模型 |
+   |---|---|---|
+   | 7 句 ×10 次合计 | **70/70** | **52/70（74%）** |
+   | 「牛奶是什么牌子的」 | 10/10 `fact_search` | **0/10**（family_search×6 / item_search×4） |
+   | 「牛奶是什么牌子」 | 10/10 | **2/10** |
+   | 生产值 temperature=0 ×8 | — | **8/8 全错 `item_search`** |
+
+   旧模型零抖动，新模型系统性跑偏——**不是单次抖动，是真退化**，回退正确。
+   模型回退到 `m5-sft-v2-q4km.gguf`、`LOCAL_ROUTER_TOOLS` 回 14 个。
+   **流程上的教训**（比结论更值钱）：清单干扰是这套设计的前提，验证它只要 2 分钟，
+   应该**先测前提再花 2 小时训练**，而我反过来了。同一条也写进 D146 的结论：
+   工具越多越容易选「看起来对」的那个，2B 装 18 个工具会伤到别的工具。
    另外测出一个**必须记住的坑**：任务清单一旦进 system，任何措辞都会把
    「牛奶是什么牌子的」从 `fact_search` 拽到 `family_search`（新旧模型都中，
    A/B/C/D 四种写法单独测过）。所以清单改成了**两段式**：先不带清单问一次，
    只有选中要 `task_id` 的工具才带清单重问。这个两段式已生效并保留。
-   训完之前这四个工具**不要**加进 `LOCAL_ROUTER_TOOLS`（服务器 `.env` 里写死过旧值，
+   这四个工具**不要**加进 `LOCAL_ROUTER_TOOLS`（服务器 `.env` 里写死过旧值，
    改代码默认值不会生效，要同时改 `.env` 并 `--force-recreate`）。
    重训要用的东西都在：`scripts/gen_router_tasks_data.py`（159 条，含负例）、
    `scripts/merge_router_153.py`、`scripts/check_router_153.py`、
-   `C:\ai\adapter_s14d`（新 adapter）、`C:\ai\m5-s153b-q4km.gguf`（新 GGUF，留档）。
-   **下一步不是再训大模型，而是想清楚 2B 怎么同时装下 18 个工具又不互相干扰**——
-   这也印证 D146 的结论（工具越多越容易选「看起来对」的那个）。
+   `scripts/ab_router_models.py`、`C:\ai\adapter_s14d`、`C:\ai\m5-s153b-q4km.gguf`（留档）。
+   顺带发现的硬件问题：训练时出现三次 `Kernel-Power 41` 断电（GPU 满载、46°C、190W），
+   不是过热，**电源要查**。
 6. **HA 真实事件**：现在只用灯和门锁验过；水浸/烟感/门磁要等传感器到位（D33）；
    门锁异常事件和「门未关」也还没被真实触发过。
 7. **RAG 下一批语料**：说明书 / 保修单已上线并验收（D105）；政策和社区公告往后（会过期，还要定时抓）。

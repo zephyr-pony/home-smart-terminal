@@ -47,8 +47,7 @@ class TTS:
         except (TypeError, ValueError):
             timeout = 0
         # 0 / 负数 / 怪值都退回出厂 10 秒：edge_tts 对非正数会直接报错
-        self.connect_timeout = timeout if timeout > 0 else 10
-        # 常驻事件循环：仅 CLI 的 speak() 使用；服务端路径不碰它。
+        self.connect_timeout = timeout if timeout > 0 else 10        # 常驻事件循环：仅 CLI 的 speak() 使用；服务端路径不碰它。
         # 不关闭，避免 aiohttp 连接清理时触发 "Event loop is closed" 警告。
         self.loop = None
 

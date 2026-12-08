@@ -99,7 +99,7 @@ TTS_VOICE = _get("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
 TTS_BACKEND = _get("TTS_BACKEND", "edge")
 # edge-tts 连不上微软时等多久放弃（秒）。出厂 10 秒，断网时要干等这么久才轮到
 # 本地兜底；部署在弱网里可调到 3–4 秒。设 0/负数会被 TTS 类兜回 10。
-TTS_EDGE_CONNECT_TIMEOUT = _get_int("TTS_EDGE_CONNECT_TIMEOUT", 10)
+TTS_EDGE_CONNECT_TIMEOUT = _get_int("TTS_EDGE_CONNECT_TIMEOUT", 4)
 # 模型目录。默认用 fanchen-C：真机盲听时它的音色（#4/#5/#6/#9 那批）最「实」，
 # zh-ll 听起来偏气声（2026-12-06 用户定）。换模型只是改这个路径。
 #   男声单音色：vits-zh-hf-fanchen-wnj / 中英：vits-melo-tts-zh_en / 5音色：vits-zh-ll
