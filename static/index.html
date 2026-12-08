@@ -3130,7 +3130,9 @@ html, body {
   }
 
   var CONFIG_FIELDS = [
-    ['TTS_VOICE', '语音角色', 'text'],
+    ['TTS_BACKEND', '语音来源', 'select', ['edge', 'local', 'offline']],
+    ['TTS_VOICE', '语音角色（edge 用）', 'text'],
+    ['TTS_EDGE_CONNECT_TIMEOUT', 'edge 连接超时（秒）', 'number'],
     ['REMINDER_DAYS', '提前提醒天数', 'number'],
     ['REMINDER_INTERVAL_SECONDS', '扫描间隔（秒）', 'number'],
     ['REMINDER_COOLDOWN_HOURS', '重复提醒冷却（小时）', 'number'],
@@ -3171,10 +3173,21 @@ html, body {
           dbKeys.length + ' 个）</summary>' + dbLines + '</details>' : '');
       var values = d.values || {};
       settingsForm.innerHTML = CONFIG_FIELDS.map(function(field) {
-        return '<div class="field"><label>' + esc(field[1]) + '（' + esc(field[0]) +
-          '）</label><input data-config-key="' + esc(field[0]) + '" type="' + field[2] +
-          '"' + (field[2] === 'number' ? ' step="any"' : '') +
-          ' value="' + esc(values[field[0]]) + '"></div>';
+        var key = field[0], label = field[1], kind = field[2];
+        var current = String(values[key] == null ? '' : values[key]);
+        if (kind === 'select') {
+          var opts = (field[3] || []).map(function(opt) {
+            return '<option value="' + esc(opt) + '"' +
+              (opt === current ? ' selected' : '') + '>' + esc(opt) + '</option>';
+          }).join('');
+          return '<div class="field"><label>' + esc(label) + '（' + esc(key) +
+            '）</label><select data-config-key="' + esc(key) + '">' + opts +
+            '</select></div>';
+        }
+        return '<div class="field"><label>' + esc(label) + '（' + esc(key) +
+          '）</label><input data-config-key="' + esc(key) + '" type="' + kind +
+          '"' + (kind === 'number' ? ' step="any"' : '') +
+          ' value="' + esc(values[key]) + '"></div>';
       }).join('');
       settingsMsg.textContent = '配置保存到本地 .env，重启服务端后生效。';
       refreshPushUi();

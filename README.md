@@ -417,7 +417,8 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `VISION_CONTEXT_SECONDS` | `180` | 拍照后「刚才看到什么」在会话里保留多久；只在内存，不进记忆库 |
 | `LLM_CHAT_TEMPLATE_KWARGS` | 空 | 本地 llama.cpp/vLLM 关思考用，JSON，如 `{"enable_thinking": false}` |
 | `TTS_VOICE` | `zh-CN-XiaoxiaoNeural` | 语音角色（女声）；男声用 `zh-CN-YunxiNeural` |
-| `TTS_BACKEND` | `edge` | 主 TTS：`edge`（微软云，音色好）或 `local`（本地 VITS，断网可用）。另一种自动兜底 |
+| `TTS_BACKEND` | `edge` | 语音来源：`edge`（微软云，音色好，本地兜底）/ `local`（本地主用）/ `offline`（**只本地、不联网**，起不来就启动失败） |
+| `TTS_EDGE_CONNECT_TIMEOUT` | `10` | edge 连不上微软时多久放弃（秒）；弱网可调 3–4 秒，断网时更快切本地 |
 | `TTS_LOCAL_MODEL_DIR` | `<DATA_DIR>/models/tts/vits-zh-hf-fanchen-C` | 本地 VITS 模型目录，用 `scripts/fetch_tts_model.py` 下 |
 | `TTS_LOCAL_SPEAKER` | `50` | 本地模型音色编号；fanchen-C 里 `#69` 是男声 |
 | `TTS_LOCAL_THREADS` | `2` | 本地合成线程数 |

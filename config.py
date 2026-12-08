@@ -89,12 +89,17 @@ VISION_CONTEXT_SECONDS = _get_int("VISION_CONTEXT_SECONDS", 180)
 
 # ---- TTS 语音合成 ----
 TTS_VOICE = _get("TTS_VOICE", "zh-CN-XiaoxiaoNeural")
-# ---- 本地 TTS（D145 / D151）----
+# ---- 本地 TTS（D145 / D151 / D154）----
 # edge-tts 是微软的云接口，音色最好；本地 VITS 用 sherpa-onnx 合成，断网可用。
-# 默认 edge 主用、本地兜底：edge 失败（断网/接口抖动）时自动切本地，60 秒后
-# 再试 edge。`TTS_BACKEND=local` 则反过来（本地主用，起不来回落 edge）。
+# 三个档位：
+#   edge    （默认）edge 主用、本地兜底，失败后 60 秒内走本地再试 edge
+#   local   本地主用，起不来回落 edge
+#   offline 只用本地、绝不碰网络（断网/离线部署用这个，没有 10 秒连接超时）
 # 模型放数据卷、用 scripts/fetch_tts_model.py 下（走 hf-mirror，无需代理）。
 TTS_BACKEND = _get("TTS_BACKEND", "edge")
+# edge-tts 连不上微软时等多久放弃（秒）。出厂 10 秒，断网时要干等这么久才轮到
+# 本地兜底；部署在弱网里可调到 3–4 秒。设 0/负数会被 TTS 类兜回 10。
+TTS_EDGE_CONNECT_TIMEOUT = _get_int("TTS_EDGE_CONNECT_TIMEOUT", 10)
 # 模型目录。默认用 fanchen-C：真机盲听时它的音色（#4/#5/#6/#9 那批）最「实」，
 # zh-ll 听起来偏气声（2026-12-06 用户定）。换模型只是改这个路径。
 #   男声单音色：vits-zh-hf-fanchen-wnj / 中英：vits-melo-tts-zh_en / 5音色：vits-zh-ll

@@ -512,6 +512,56 @@ def test_config_update_writes_env(monkeypatch, tmp_path):
     assert "LLM_API_KEY=secret" in text
 
 
+def test_config_tts_backend_accepts_known_choices_only(monkeypatch, tmp_path):
+    """`TTS_BACKEND` 是枚举，写错一个词就得整台机器没声音（D154）。"""
+    monkeypatch.setattr(server, "API_TOKEN", "secret")
+    env_path = tmp_path / ".env"
+    env_path.write_text("TTS_BACKEND=edge\n", encoding="utf-8")
+    monkeypatch.setattr(server, "ENV_PATH", str(env_path))
+    client = TestClient(server.app)
+
+    ok = client.patch(
+        "/api/config",
+        headers={"Authorization": "Bearer secret"},
+        json={"values": {"TTS_BACKEND": "offline"}},
+    )
+    assert ok.status_code == 200
+    assert "TTS_BACKEND=offline" in env_path.read_text(encoding="utf-8")
+
+    bad = client.patch(
+        "/api/config",
+        headers={"Authorization": "Bearer secret"},
+        json={"values": {"TTS_BACKEND": "ofline"}},
+    )
+    assert bad.status_code == 400
+    # 写失败不能把 .env 改成半截
+    assert "TTS_BACKEND=offline" in env_path.read_text(encoding="utf-8")
+
+
+def test_config_fields_match_frontend():
+    """`server.CONFIG_FIELDS` 与 `static/index.html` 的清单必须同步。
+
+    以前靠约定（AGENTS.md 写了），没有守卫；两边一不同步，网页上就少一项
+    或者存了服务端不认的键。
+    """
+    from pathlib import Path
+
+    html = Path("static/index.html").read_text(encoding="utf-8")
+    frontend = set()
+    for line in html.splitlines():
+        line = line.strip()
+        if line.startswith("['") and "'," in line:
+            key = line.split("'")[1]
+            if key.isupper() and key == key.upper():
+                frontend.add(key)
+
+    backend = set(server.CONFIG_FIELDS)
+    assert frontend == backend, (
+        "网页配置项与后端白名单不同步：只在前端 %s；只在后端 %s"
+        % (sorted(frontend - backend) or "无", sorted(backend - frontend) or "无")
+    )
+
+
 def test_config_update_rejects_unknown_field(monkeypatch):
     monkeypatch.setattr(server, "API_TOKEN", "secret")
     client = TestClient(server.app)

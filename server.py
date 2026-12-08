@@ -350,7 +350,9 @@ ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 _config_lock = threading.Lock()
 
 CONFIG_FIELDS = {
+    "TTS_BACKEND": ("choice", ("edge", "local", "offline")),
     "TTS_VOICE": ("str", 1, 100),
+    "TTS_EDGE_CONNECT_TIMEOUT": ("int", 1, 60),
     "REMINDER_DAYS": ("int", 0, 30),
     "REMINDER_INTERVAL_SECONDS": ("int", 5, 3600),
     "REMINDER_COOLDOWN_HOURS": ("int", 0, 720),
@@ -382,6 +384,13 @@ def _coerce_config_value(key, value):
     spec = CONFIG_FIELDS.get(key)
     if spec is None:
         raise ValueError(f"不允许修改 {key}")
+    kind = spec[0]
+    if kind == "choice":
+        allowed = spec[1]
+        text = str(value or "").strip().lower()
+        if text not in allowed:
+            raise ValueError(f"{key} 只能是：{' / '.join(allowed)}")
+        return text
     kind, low, high = spec
     if kind == "int":
         try:
