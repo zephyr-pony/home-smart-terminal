@@ -999,8 +999,16 @@ MCP 接入点、静态页。这几块和 `lifespan` 里的循环、`_device_spea
   `Audio` 元素，再换 `src`，否则异步拿到的 mp3 会被拦（`attachPlayButton`）。
 - 聊天、统计、列表、配置共用同一套 API；不要在前端重复业务逻辑。
 - 列表/统计走只读 API；任务完成/取消走 tasks，删除仍走确认。
-- 系统配置只允许白名单字段写 `.env`，密钥绝不返回前端；保存后提示重启生效。
-- `server.py` 的 `CONFIG_FIELDS` 与 `static/index.html` 的 `CONFIG_FIELDS` 要保持同步。
+- 系统配置只允许白名单字段写进**配置覆盖文件**（`DATA_DIR/config-override.env`，见 D155），
+  密钥绝不返回前端；保存后提示重启生效。
+- `server.py` 的 `CONFIG_FIELDS` 与 `static/index.html` 的 `CONFIG_FIELDS` 要保持同步
+  （`tests/test_server.py::test_config_fields_match_frontend` 会拦）。
+- **网页改的配置不写 `.env`，写 `DATA_DIR/config-override.env`**（D155）：容器里那份
+  `.env` 属于宿主机另一个 uid，单文件挂载既读不了也写不了；写回代码目录则是容器内
+  临时文件、重启即丢。覆盖文件在数据卷上、跟着备份走，`config.py` 用
+  `load_dotenv(..., override=True)` 让**它优先于 `.env`**。所以 `.env` 只读：密钥和
+  部署级默认值放那里，网页能改的都在覆盖文件里。排查时看启动日志
+  `🔈 TTS：…` 那行，别信 `docker exec printenv`（compose `environment` 优先级更高）。
 - 列表接口支持 `q` / `status` / `limit` / `offset`，返回 `total`；前端每页 20 条。
 - 删除接口必须带 `confirm=true`；前端还要弹二次确认，不能静默删除。
 - 任务编辑走 `PATCH /api/tasks/{id}`，只允许改标题、时间、类型。
