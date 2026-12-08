@@ -346,7 +346,11 @@ stt_lock = asyncio.Semaphore(1)
 _tmp_dir = None
 
 # 本地 .env（系统配置页只写白名单字段）
-ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+# `.env` 的路径：默认在代码旁边（本机跑），容器里由环境变量指向被挂载进来的那份。
+# 不挂载的话，网页「设置」里改的配置会写进容器自己的临时文件——重启就丢，
+# 宿主机那份根本没动（2026-12-08 实测踩到：PATCH 返回 200 但 `grep .env` 没变）。
+ENV_PATH = os.environ.get("ENV_PATH") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".env")
 _config_lock = threading.Lock()
 
 CONFIG_FIELDS = {
