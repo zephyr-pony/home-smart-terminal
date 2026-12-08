@@ -1404,6 +1404,37 @@ class Assistant:
         """
         return set(device_tool_names or ()) | {"speaker_enroll"}
 
+    def _router_tasks_note(self, limit=8):
+        """把「现在挂着的任务」写成一段清单，喂给本地路由（D153）。
+
+        为什么必须喂：`task_complete` / `task_postpone` / `task_cancel` /
+        `task_update` 都要 `task_id`，而路由只看用户这一句话，猜 id 会把**别的
+        提醒**标成完成。D141 当时就是因为这个没把它们放进白名单，只教了「先
+        task_list」。
+
+        现在把清单给它看，它就能把「电费交了」直接落到 `task_complete(task_id=12)`。
+        清单为空就返回空串——这时它挑这些工具会被 `guard_write_args(tasks=...)`
+        拦下，不会瞎写。
+        """
+        try:
+            rows = self.tasks.list_all()
+        except Exception:
+            return ""
+        active = [
+            row for row in (rows or [])
+            if row.get("status") in ("pending", "reminded")
+        ]
+        if not active:
+            return ""
+        lines = []
+        for row in active[:limit]:
+            due = str(row.get("due_at") or "未定")
+            lines.append("#%s %s（%s）" % (row.get("id"), row.get("title"), due))
+        return (
+            "现在挂着的任务（用户说「完成了/改到/不用了」时 task_id 从这里选，"
+            "选不到就不要调那个工具）：\n" + "\n".join(lines)
+        )
+
     def _agent_loop(self, user_text, client_id=None, on_delta=None, device_camera=False,
                     task_id=None, attachment=None, extra_tools=None, speaker=None,
                     allow_subagent=False, device_execute=None, device_tool_names=None,
@@ -1549,7 +1580,8 @@ class Assistant:
                                           device_tool_names):
                 router_pick = self.local_router.decide(
                     user_text, schemas,
-                    allow_extra=self._router_extra_tools(device_tool_names))
+                    allow_extra=self._router_extra_tools(device_tool_names),
+                    context=self._router_tasks_note())
             if router_pick is not None:
                 data = local_router.tool_call_message(
                     router_pick["name"], router_pick.get("arguments") or {})
@@ -1614,7 +1646,8 @@ class Assistant:
                         args = {}
                     # 写操作先过参数护栏：小模型会凭空补日期、把查询当成写操作
                     args_raw = args
-                    args, blocked = guard_write_args(name, args, user_text)
+                    args, blocked = guard_write_args(name, args, user_text,
+                                                     tasks=self.tasks)
                     if blocked:
                         # 被拦下的调用不执行，但日志里要看得见：否则「模型凭空建了/改了
                         # 一条任务」和「它根本没提过」在日志上分不出来（2026-11-29 查过）

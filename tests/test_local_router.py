@@ -28,10 +28,12 @@ class FakeRouter:
         self.pick = pick
         self.seen = []
         self.extras = []
+        self.contexts = []
 
-    def decide(self, text, schemas, allow_extra=()):
+    def decide(self, text, schemas, allow_extra=(), context=""):
         self.seen.append((text, [s["function"]["name"] for s in schemas]))
         self.extras.append(set(allow_extra or ()))
+        self.contexts.append(context)
         return self.pick
 
 

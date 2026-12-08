@@ -108,12 +108,16 @@ class LocalRouter:
         self.cooldown = cooldown
         self._down_until = 0.0
 
-    def decide(self, text, schemas, allow_extra=()):
+    def decide(self, text, schemas, allow_extra=(), context=""):
         """返回 {"name", "arguments", "seconds"} 或 None（不调工具 / 失败）。
 
         `allow_extra` 是本轮额外可选的工具名（设备 MCP 工具：音量、亮度、拍照）。
         它们没进训练集，但 schema 和系统工具长得一样，实测能正确选（2026-12-07）。
         只放宽「能选哪些」，判不出来照样返回 None 交回云端。
+
+        `context` 是任务清单这类**当前状态**（D153）：`task_complete` 这类工具
+        要 `task_id`，不给清单就只能瞎猜。放在 system 里而不是 user——用户原话
+        必须保持原样，那是训练时的输入分布。
         """
         if time.monotonic() < self._down_until:
             return None
@@ -125,9 +129,10 @@ class LocalRouter:
         ]
         if not tools:
             return None
+        system = SYSTEM if not context else (SYSTEM + "\n\n" + str(context))
         body = {
             "messages": [
-                {"role": "system", "content": SYSTEM},
+                {"role": "system", "content": system},
                 {"role": "user", "content": text},
             ],
             "tools": tools,

@@ -145,8 +145,50 @@ def ground_recur(model_value, user_text, today=None, now=None):
     return parsed["recur"], None
 
 
-def guard_write_args(name, args, user_text, today=None):
+_TASK_ID_TOOLS = frozenset({
+    "task_complete", "task_postpone", "task_cancel", "task_update",
+})
+
+
+def _check_task_id(name, task_id, tasks):
+    """`task_id` 是不是当前真的挂着的那条（D153）。
+
+    本地小模型只看得到用户这一句话，把「电费交了」猜成别的任务 id 是常态。
+    这不是「说得不够好」，是**会动错记录**——所以宁可整次不执行、让模型回云端
+    重来，也不能把别的提醒标成完成。
+
+    只拦「id 不存在 / 已完成 / 已取消」；`task_update` 也允许改已完成的记录
+    （用户可能就是想把办完的那条改名）。
+    """
+    try:
+        tid = int(task_id)
+    except (TypeError, ValueError):
+        return "已忽略：这条要说明是哪一件，先查一下清单再动。"
+    if tid <= 0:
+        return "已忽略：这条要说明是哪一件，先查一下清单再动。"
+    try:
+        task = tasks.get(tid)
+    except Exception:
+        return "已忽略：没能确认要动的是哪一条，先查一下清单再动。"
+    if not task:
+        return (
+            "已忽略：没有 #%d 这条。先 task_list 看清是哪一条再说，别猜 id。" % tid
+        )
+    if name != "task_update" and task.get("status") in ("done", "cancelled"):
+        return (
+            "已忽略：#%d「%s」已经%s了，不用再动它。"
+            % (tid, task.get("title") or "", "完成" if task.get("status") == "done" else "取消")
+        )
+    return None
+
+
+def guard_write_args(name, args, user_text, today=None, tasks=None):
     """在工具执行前清洗参数。
+
+    `tasks` 是任务库（可选）。给了它才校验 `task_id`：本地小模型第一轮只看得到
+    用户这一句话，很容易把「电费交了」的 id 猜成别的任务。那不是「说得不够好」，
+    是**会动错记录**，所以这里 fail-closed——id 不在当前挂着的清单里就整次不执行，
+    让它回云端重来（D153）。
 
     Returns:
         (cleaned_args, blocked_message)：blocked_message 不为 None 时调用方不应执行工具，
@@ -154,6 +196,11 @@ def guard_write_args(name, args, user_text, today=None):
     """
     cleaned = dict(args or {})
     text = str(user_text or "")
+
+    if name in _TASK_ID_TOOLS and tasks is not None:
+        blocked = _check_task_id(name, cleaned.get("task_id"), tasks)
+        if blocked:
+            return cleaned, blocked
 
     if name == "memory_store":
         summary = str(cleaned.get("summary") or "").strip()
@@ -192,7 +239,6 @@ def guard_write_args(name, args, user_text, today=None):
         if cleaned.get("due_at") is not None:
             cleaned["due_at"] = ground_due(cleaned.get("due_at"), text, today)
         return cleaned, None
-
     if name == "task_postpone":
         # 有具体说法就按绝对日期改（「明天」「下周一」是目标日，不是「在到期日上加几天」）
         today_date = today or date.today()

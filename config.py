@@ -149,9 +149,12 @@ LOCAL_ROUTER_ENABLED = _get_int("LOCAL_ROUTER_ENABLED", 0)
 LOCAL_ROUTER_URL = _get("LOCAL_ROUTER_URL", "http://127.0.0.1:18084/v1/chat/completions")
 LOCAL_ROUTER_TIMEOUT = _get_float("LOCAL_ROUTER_TIMEOUT", 1.5)
 # 训练时覆盖的工具名，必须和模型一致；新增/改名要重训（见 ROADMAP D132–D135）
+# D153 起把「完成/改期/取消/改任务」也放进来：它们要 `task_id`，所以
+# `Assistant._router_tasks_note` 会把当前任务清单喂给路由，`guard` 再兜一道。
 LOCAL_ROUTER_TOOLS = _get(
     "LOCAL_ROUTER_TOOLS",
-    "task_add,task_list,item_add,item_search,memory_store,memory_search,"
+    "task_add,task_list,task_complete,task_postpone,task_cancel,task_update,"
+    "item_add,item_search,memory_store,memory_search,"
     "fact_store,fact_search,weather_query,time_now,calc,web_search,"
     "family_search,home_query",
 )
