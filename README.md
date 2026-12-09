@@ -1,6 +1,6 @@
-# 家庭智能终端
+# Oxpony（小牛马）
 
-[![tests](https://github.com/zephyr-pony/home-smart-terminal/actions/workflows/tests.yml/badge.svg)](https://github.com/zephyr-pony/home-smart-terminal/actions/workflows/tests.yml)
+[![tests](https://github.com/zephyr-pony/oxpony/actions/workflows/tests.yml/badge.svg)](https://github.com/zephyr-pony/oxpony/actions/workflows/tests.yml)
 
 当前版本 **0.1.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 

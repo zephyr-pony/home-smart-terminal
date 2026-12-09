@@ -40,7 +40,7 @@ fi
 
 REPO=${REPO:-/opt/opencode-my}
 BRANCH=${BRANCH:-master}
-REMOTE_URL=${REMOTE_URL:-https://github.com/zephyr-pony/home-smart-terminal.git}
+REMOTE_URL=${REMOTE_URL:-https://github.com/zephyr-pony/oxpony.git}
 PROXY=${DEPLOY_PROXY:-http://127.0.0.1:10808}
 HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:8208/healthz}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-90}

@@ -47,7 +47,7 @@ GH_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
 MIRRORS = ("https://hf-mirror.com", "https://huggingface.co")
 DEFAULT_MODEL = "zh-ll"
 # 镜像会挑 UA：urllib 默认的 `Python-urllib/3.x` 直接 403
-HEADERS = {"User-Agent": "xiaoma-tts-fetch/1.0 (+https://github.com/zephyr-pony/home-smart-terminal)"}
+HEADERS = {"User-Agent": "xiaoma-tts-fetch/1.0 (+https://github.com/zephyr-pony/oxpony)"}
 
 # 这些是跑推理必需的；dict/ 里的分词词典 vits 用得到，但缺了也能出声（会退化）
 REQUIRED_EXT = (".onnx", ".txt", ".fst")

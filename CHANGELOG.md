@@ -8,6 +8,10 @@
 
 第一个可自部署的版本。**小马跑在家里，云端只负责「组织回答」。**
 
+> 项目名从 `home-smart-terminal` 改为 **Oxpony**（中文名「小牛马」）。
+> 助手本身仍叫「小马」，唤醒词不变；仓库里的 Docker 镜像/容器/数据卷名
+> （`xiaoma`、`opencode-my_xiaoma-data`）**刻意没改**——改卷名会让数据看起来丢了。
+
 ### 语音
 
 - 设备语音是自建的：`POST /xiaozhi/ota/` 下发地址与令牌，`WS /xiaozhi/v1/` 收上行
