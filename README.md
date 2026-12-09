@@ -3,6 +3,8 @@
 [![tests](https://github.com/zephyr-pony/oxpony/actions/workflows/tests.yml/badge.svg)](https://github.com/zephyr-pony/oxpony/actions/workflows/tests.yml)
 
 当前版本 **0.1.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+发版流程：改 `VERSION`、在 `CHANGELOG.md` 加一节，然后 `git tag v0.1.0 && git push --tags`
+——CI 会构建 `ghcr.io/zephyr-pony/oxpony` 镜像并建 Release（`.github/workflows/release.yml`）。
 
 以**记忆**为核心的家庭 AI 助手：记得家里的事，也会提醒、看家、打印、上网查。通过语音记录家庭琐事（"酸奶 8 月 5 号过期"、"明天交电费"），之后随时语音提问（"酸奶还有几天过期？"），系统自动检索并回答。
 

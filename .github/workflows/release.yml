@@ -1,0 +1,103 @@
+# 发版：打一个 v* tag 就建 Release + 推 GHCR 镜像。
+#
+# 为什么镜像要走 CI：这个项目的卖点是「数据不出门」，那交付物也该能核对——
+# 用户 pull 到的镜像是在 GitHub 的 runner 上、从某个 tag 构建出来的，
+# 而不是谁笔记本上 docker build 的产物。build-push-action 默认会附
+# provenance（可溯源到 commit），这比 README 里写「请相信我们」有用。
+#
+# 为什么只用 gh CLI 建 Release、不引第三方 action：少一个供应链依赖。
+# gh 在 GitHub runner 上是预装的。
+#
+# 手动触发（workflow_dispatch）只构建并推 latest，**不建 Release**——
+# 用来在真打 tag 之前验一遍构建能不能过。
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write     # 建 Release
+  packages: write     # 推 GHCR
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # 自家部署用 compose 本地构建；发布给别人的镜像只发这一个变体：
+  #   不装 STT（torch 太大，多数人用设备语音/网页文字就够）
+  #   装打印（LibreOffice 撑起镜像大头，但打印是卖点）
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 算出镜像 tag
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          # v0.1.0 → 0.1.0 + latest；手动触发时只有 latest
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+
+      - name: 构建并推送（linux/amd64）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            INSTALL_STT=0
+            INSTALL_PRINT=1
+          # 镜像 2.8GB 左右，没缓存每次要重新装 LibreOffice
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+
+      - name: 从 CHANGELOG 取这一版的说明
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="$VERSION" '
+            $0 ~ "^## " v "([ ]|$)" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "CHANGELOG 里没有 $VERSION 这一节，先补上再发版。" >&2
+            exit 1
+          fi
+          {
+            echo ""
+            echo "容器镜像：\`${{ env.IMAGE }}:${VERSION}\`（也打了 \`latest\`）"
+          } >> release-notes.md
+
+      - name: 建 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "Oxpony ${GITHUB_REF_NAME#v}" \
+            --notes-file release-notes.md \
+            --verify-tag
