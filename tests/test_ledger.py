@@ -63,8 +63,7 @@ def test_ledger_says_what_is_local_and_what_leaves(monkeypatch):
     assert data["ok"] is True
     assert data["version"] == config.APP_VERSION
     keys = {row["key"] for row in data["stored"]}
-    assert {"memories", "items", "tasks", "facts"} <= keys
-    # 计数要么是整数，要么是「读不出来」（不能编一个 0 出来）
+    assert {"memories", "items", "tasks", "facts"} <= keys    # 计数要么是整数，要么是「读不出来」（不能编一个 0 出来）
     assert all(row["count"] is None or isinstance(row["count"], int)
                for row in data["stored"])
     never = {row["what"] for row in data["never_leaves"]}

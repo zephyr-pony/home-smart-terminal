@@ -736,7 +736,9 @@ def ledger_sync(srv, space):
             getattr(store, "count_events", None))
     add("dialogue", "对话原文（会自动过期）",
         getattr(assistant.dialogue, "count", None))
-    add("docs", "知识库文档", getattr(assistant.docs, "count", None))
+    # DocService 没有 count，真正记账的是它包着的 store
+    docs_store = getattr(getattr(assistant, "docs", None), "store", None)
+    add("docs", "知识库文档", getattr(docs_store, "count", None))
     printer = space.print_store
     add("prints", "打印记录", getattr(printer, "count", None))
     # 声纹库是进程级的，只服务默认空间（D110 的网页入口也只做默认空间）

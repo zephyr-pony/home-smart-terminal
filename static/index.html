@@ -3286,7 +3286,9 @@ html, body {
       ledgerStored.innerHTML = '<div>本地存着</div>' + stored;
       var out = d.outbound || {};
       var hosts = (out.hosts || []).map(function(h) {
-        return esc(h.host || '未记录') + ' ×' + h.calls;
+        // 升级前的日志没有 host 字段，别显示成「未记录」让人以为漏了
+        var name = h.host && h.host !== '未记录' ? h.host : '升级前的调用';
+        return esc(name) + ' ×' + h.calls;
       }).join('、');
       ledgerOut.innerHTML = '<div>最近 ' + esc(out.days || 30) +
         ' 天向外发：<b>' + esc(out.calls || 0) + '</b> 次（今天 ' +
