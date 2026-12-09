@@ -307,6 +307,15 @@ html, body {
   background: var(--input-bg); color: var(--text-primary);
   border: 1px solid var(--border); border-radius: var(--radius-sm);
 }
+/* 开关（本地路由 / 本地语音合成）：保留原生 checkbox，别做成假开关 */
+.field .switch {
+  display: flex; align-items: center; gap: 10px; min-height: 24px;
+  font-size: 13px; color: var(--text-primary); cursor: pointer;
+}
+.field .switch input {
+  width: 20px; height: 20px; flex: 0 0 auto; padding: 0; margin: 0;
+  accent-color: var(--accent); cursor: pointer;
+}
 .primary-btn {
   width: 100%; height: 42px; border: none; border-radius: var(--radius-sm);
   background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
@@ -3130,7 +3139,12 @@ html, body {
   }
 
   var CONFIG_FIELDS = [
-    ['TTS_BACKEND', '语音来源', 'select', ['edge', 'local', 'offline']],
+    // switch 的第 4 项：on / off 写进配置的值；onAlso 是「也算开」的现值
+    // （TTS 的 offline 同样是本机合成；布尔配置读出来是 true/false）
+    ['TTS_BACKEND', '本地语音合成（开=本机合成；关=云端 edge）', 'switch',
+      { on: 'local', off: 'edge', onAlso: ['offline'] }],
+    ['LOCAL_ROUTER_ENABLED', '本地路由（第一轮先由本地 2B 选工具）', 'switch',
+      { on: '1', off: '0', onAlso: ['true'] }],
     ['TTS_VOICE', '语音角色（edge 用）', 'text'],
     ['TTS_EDGE_CONNECT_TIMEOUT', 'edge 连接超时（秒）', 'number'],
     ['REMINDER_DAYS', '提前提醒天数', 'number'],
@@ -3175,6 +3189,17 @@ html, body {
       settingsForm.innerHTML = CONFIG_FIELDS.map(function(field) {
         var key = field[0], label = field[1], kind = field[2];
         var current = String(values[key] == null ? '' : values[key]);
+        if (kind === 'switch') {
+          var conf = field[3] || {};
+          var onValue = conf.on || '1';
+          var offValue = conf.off || '0';
+          var also = conf.onAlso || [];
+          var on = current === onValue || also.indexOf(current) >= 0;
+          return '<div class="field"><label class="switch"><input type="checkbox"' +
+            ' data-config-key="' + esc(key) + '"' +
+            ' data-on="' + esc(onValue) + '" data-off="' + esc(offValue) + '"' +
+            (on ? ' checked' : '') + '><span>' + esc(label) + '</span></label></div>';
+        }
         if (kind === 'select') {
           var opts = (field[3] || []).map(function(opt) {
             return '<option value="' + esc(opt) + '"' +
@@ -3189,7 +3214,7 @@ html, body {
           '"' + (kind === 'number' ? ' step="any"' : '') +
           ' value="' + esc(values[key]) + '"></div>';
       }).join('');
-      settingsMsg.textContent = '配置保存到本地 .env，重启服务端后生效。';
+      settingsMsg.textContent = '配置存到数据卷的 config-override.env（优先于 .env），重启服务端后生效。';
       refreshPushUi();
     }).catch(function(err) {
       settingsSummary.textContent = '加载失败：' + requestErrorText(err);
@@ -3200,7 +3225,14 @@ html, body {
     var values = {};
     CONFIG_FIELDS.forEach(function(field) {
       var input = settingsForm.querySelector('[data-config-key="' + field[0] + '"]');
-      if (input) values[field[0]] = input.value;
+      if (!input) return;
+      if (field[2] === 'switch') {
+        values[field[0]] = input.checked
+          ? (input.getAttribute('data-on') || '1')
+          : (input.getAttribute('data-off') || '0');
+      } else {
+        values[field[0]] = input.value;
+      }
     });
     apiFetch('/api/config', {
       method: 'PATCH',

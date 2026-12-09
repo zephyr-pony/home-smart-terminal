@@ -378,6 +378,9 @@ CONFIG_FIELDS = {
     "DIALOGUE_KEEP_DAYS": ("int", 0, 365),
     "EVENT_KEEP_DAYS": ("int", 0, 365),
     "PROFILE_MINING_ENABLED": ("int", 0, 1),
+    # 本地路由（D137/D157）：第一轮先让 3070 上的 2B 选工具，判不出就回落云端。
+    # 端点没起时每条消息会白等到超时，所以做成开关，网页上能直接关。
+    "LOCAL_ROUTER_ENABLED": ("int", 0, 1),
     "WAKE_WORD": ("str", 1, 20),
     "WAKE_ACK_TEXT": ("str", 0, 50),
     # 单价（元 / 百万 token）：填了才把用量折算成钱，0 = 只显示 token
