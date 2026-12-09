@@ -47,10 +47,12 @@ from config import (
     DEVICE_VAD_MODEL,
     DEVICE_VAD_SILENCE_MS,
     DEVICE_SPEAKER_MODEL,
+    DEVICE_SPEAKER_MIN_SECONDS,
     DEVICE_SPEAKER_THRESHOLD,
     DEVICE_UNKNOWN_SPEAKER,
     DEVICE_STREAM_REPLY,
     DEVICE_WAKE_ACK,
+    DEVICE_WAKE_ACK_DELAY,
     DEVICE_WAKE_WORDS,
     DEVICE_WS_URL,
     DIALOGUE_ENABLED,
@@ -1265,8 +1267,10 @@ mcp_endpoint = MCPEndpoint(_mcp_ask)
 
 # 设备语音识别：懒加载，第一次真有人说话才吃那 400MB（D96 阶段②）
 device_asr = SenseVoiceASR(DEVICE_ASR_MODEL_DIR, DEVICE_ASR_THREADS)
-# 声纹（④）：28MB 模型，第一次真要认人时才载入；库只存名字 + embedding
-speaker_embedder = SpeakerEmbedder(DEVICE_SPEAKER_MODEL)
+# 声纹（④）：28MB 模型，第一次真要认人时才载入；库只存名字 + embedding。
+# 判定下限交给配置（D158）：0.5 秒就能分开家人和陌生人，1 秒会漏掉电视的短句。
+speaker_embedder = SpeakerEmbedder(
+    DEVICE_SPEAKER_MODEL, min_seconds=DEVICE_SPEAKER_MIN_SECONDS)
 speakers = Speakers(SPEAKERS_DB_PATH, DEVICE_SPEAKER_THRESHOLD)
 
 
@@ -1933,6 +1937,10 @@ async def device_voice_ws(websocket: WebSocket):
         # 没认出声纹怎么处理（D110）：默认静默回待机，电视/背景音不再被当成提问。
         # 库里一个人都没登记时自动照常回答，见 DeviceSession._unknown_allowed。
         unknown_voice=DEVICE_UNKNOWN_SPEAKER,
+        # 唤醒应答延后 + 声纹判定下限（D158）：电视/短视频说「小马」时不出声、
+        # 不进模型；只喊一声「小马」就等的照旧应答。
+        wake_ack_delay=DEVICE_WAKE_ACK_DELAY,
+        identify_seconds=DEVICE_SPEAKER_MIN_SECONDS,
         speaker_enrolled=lambda: speakers.count() > 0 and speaker_embedder.available(),
         stream_reply=DEVICE_STREAM_REPLY,
         vision={

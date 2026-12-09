@@ -74,12 +74,15 @@ class _BrokenASR:
 
 
 def _configure(monkeypatch, stub="", assistant=None, token="dev-token",
-               ws_url="", wake_words="小马,小马小马,你好小马", wake_ack="在呢，你说。"):
+               ws_url="", wake_words="小马,小马小马,你好小马", wake_ack="在呢，你说。",
+               wake_ack_delay=0.05):
     monkeypatch.setattr(server, "DEVICE_TOKEN", token)
     monkeypatch.setattr(server, "DEVICE_STUB_TEXT", stub)
     monkeypatch.setattr(server, "DEVICE_WS_URL", ws_url)
     monkeypatch.setattr(server, "DEVICE_WAKE_WORDS", wake_words)
     monkeypatch.setattr(server, "DEVICE_WAKE_ACK", wake_ack)
+    # 延后应答（D158）在测试里压到 0.05 秒：断言的是「有没有应答」，不是等多久
+    monkeypatch.setattr(server, "DEVICE_WAKE_ACK_DELAY", wake_ack_delay)
     fake = assistant if assistant is not None else FakeAssistant()
     monkeypatch.setattr(server, "assistant", fake)
     return fake
@@ -884,6 +887,130 @@ def test_detect_is_a_wake_word_not_the_end_of_speech(monkeypatch):
                      if event["type"] == "tts")
     assert "在呢" in spoken
     assert fake.calls == []
+
+
+def test_speaking_right_after_wake_skips_the_ack(monkeypatch):
+    """D158：唤醒后立刻开口，就不该再插一句「在呢」——那句话会盖掉问句开头。
+
+    电视/短视频那种「小马……然后一直说」的场景，走的就是这条路：不出声，
+    交给这一轮验声纹。
+    """
+    fake = _configure(monkeypatch, stub="今天天气怎么样")
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server, "_new_endpointer",
+                        lambda **_kw: _FakeEndpointer(frames=3))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "detect", "text": "小马",
+            "session_id": session_id,
+        })
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        for _ in range(3):
+            ws.send_bytes(b"\x00" * 40)
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event["type"] == "tts")
+    assert "在呢" not in spoken
+    assert fake.calls and fake.calls[0][0] == "今天天气怎么样"
+
+
+def _speaker_setup(monkeypatch, stranger):
+    """登记一个人，再给一个「不是他」的音色向量。"""
+    store = server.Speakers(":memory:", threshold=0.9)
+    store.enroll("峰哥", [1.0, 0.0])
+    monkeypatch.setattr(server, "speakers", store)
+    monkeypatch.setattr(server, "DEVICE_UNKNOWN_SPEAKER", "ignore")
+    monkeypatch.setattr(server, "speaker_embedder",
+                        _FakeEmbedder([0.0, 1.0] if stranger else [1.0, 0.0]))
+
+
+def test_someone_else_saying_only_the_wake_word_gets_no_reply(monkeypatch):
+    """D158：电视/短视频喊「小马」，只喊一句又没声纹——不该有「在呢」。
+
+    这一句是从话筒收进来的（喊完唤醒词之后的音频），所以验得了。
+    """
+    recorder = _Recorder()
+    # 延后窗口放大到 0.5 秒：让这一轮先开始，确定「开口了就不要再应答」这条
+    _configure(monkeypatch, stub="小马", assistant=recorder, wake_ack_delay=0.5)
+    _speaker_setup(monkeypatch, stranger=True)
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server, "_new_endpointer",
+                        lambda **_kw: _FakeEndpointer(frames=10))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "detect", "text": "小马",
+            "session_id": session_id,
+        })
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        # 10 帧 = 0.6 秒，够 0.5 秒的声纹下限（真机「小马」也有这么久）
+        for _ in range(10):
+            ws.send_bytes(b"\x00" * 40)
+        events = _events_until_idle(ws)
+
+    assert recorder.calls == []
+    # 只看有没有「真的出声」：回待机时那条空 tts stop 不算
+    spoken = [e.get("text") for e in events
+              if e.get("type") == "tts"
+              and e.get("state") in ("start", "sentence_start")]
+    assert spoken == []
+    assert any(e.get("type") == "session" and e.get("state") == "idle"
+               for e in events)
+
+
+def test_the_family_saying_only_the_wake_word_is_acknowledged(monkeypatch):
+    """反过来：家里人的声音，只喊一声「小马」也要有应答，别把人晾着。"""
+    fake = _configure(monkeypatch, stub="小马")
+    _speaker_setup(monkeypatch, stranger=False)
+    monkeypatch.setattr(server.opus_codec, "available", lambda: True)
+    monkeypatch.setattr(server, "_new_endpointer",
+                        lambda **_kw: _FakeEndpointer(frames=10))
+    client = TestClient(server.app)
+
+    with client.websocket_connect("/xiaozhi/v1/", headers=_device_headers()) as ws:
+        session_id = _hello(ws)["session_id"]
+        ws.send_json({
+            "type": "listen", "state": "detect", "text": "小马",
+            "session_id": session_id,
+        })
+        ws.send_json({
+            "type": "listen", "state": "start", "mode": "realtime",
+            "session_id": session_id,
+        })
+        for _ in range(10):
+            ws.send_bytes(b"\x00" * 40)
+        events = _events_until_tts_stop(ws)
+
+    spoken = "".join(event.get("text", "") for event in events
+                     if event.get("type") == "tts")
+    assert "在呢" in spoken
+    assert fake.calls == []
+
+
+def test_the_voiceprint_floor_follows_the_configured_seconds():
+    """0.5 秒是实测能分开的时长（D158）：别再按写死的 1 秒把短句放过去。"""
+    short = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": ""},
+        wake_words=("小马",), identify_seconds=0.5,
+    )
+    assert short.identify_frames == 8          # 500ms ÷ 60ms
+    long_enough = device_ws_module.DeviceSession(
+        _FakeWebSocket(), lambda *a, **k: {"reply": ""},
+        wake_words=("小马",),
+    )
+    assert long_enough.identify_frames == device_ws_module.MIN_IDENTIFY_FRAMES
 
 
 def test_realtime_mode_ends_the_turn_by_voice_activity(monkeypatch):

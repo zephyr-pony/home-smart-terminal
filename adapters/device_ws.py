@@ -105,6 +105,14 @@ ENROLL_HINTS = ("记住我的声音", "记下我的声音", "录入我的声音"
 # 唤醒应答的防重复窗口：detect 时已经答过「在呢」，紧接着转成一轮的「小马」
 # 别再答一遍（第二次应答会把用户下一句的开头盖掉）
 WAKE_ACK_REPEAT_SECONDS = 5
+# 唤醒应答延后（D158）。设备是**本地唤醒**的：喊「小马」那段音频不会上传，
+# 唤醒那一刻服务端一帧都没有，所以立刻应答等于「谁来都应」。延后这么久，
+# 期间 VAD 报出有人说话就不应答——那一轮由声纹决定答不答，电视/短视频
+# 因此一句话也听不到。只喊一声「小马」就等的，照旧在延后之后应答。
+WAKE_ACK_DELAY_SECONDS = 0.7
+# 「已经有人开始说话了」的判据：VAD 累计语音时长到这么多就认为不是干等。
+# 太短会被开门声/咳嗽骗过（那一轮反正还会再验一次声纹，代价只是少一句「在呢」）。
+WAKE_GATE_SPEECH_MS = 200
 # 多终端抢答（D100）：几台终端听到同一句唤醒词时只让第一台应答，其他同步闭嘴。
 # 窗口只覆盖「同一句话」——2 秒后再报唤醒的是另一次搭话，不该被压下去。
 WAKE_ARBITRATION_SECONDS = 2.0
@@ -457,7 +465,8 @@ class DeviceSession:
                  wake_words=(), wake_ack="", endpointer=None, barge_in=None,
                  identify=None, enroll=None, vision=None, stream_reply=True,
                  room="", log=None, unknown_voice="answer",
-                 speaker_enrolled=None):
+                 speaker_enrolled=None, wake_ack_delay=WAKE_ACK_DELAY_SECONDS,
+                 identify_seconds=None):
         self.websocket = websocket
         self._ask = ask
         self.client_id = client_id
@@ -469,6 +478,16 @@ class DeviceSession:
         # 唤醒词（阶段④）：设备唤醒后先把这个词发上来，当成命令去答就错了
         self.wake_words = [word.strip() for word in (wake_words or ()) if word.strip()]
         self.wake_ack = (wake_ack or "").strip()
+        # 唤醒应答延后多久（D158）；0 = 一唤醒就说，退回旧行为
+        self.wake_ack_delay = max(0.0, float(wake_ack_delay or 0.0))
+        # 声纹判定要多少音频（秒）：短于这个时长就认不出，按「认不出」处理。
+        # None = 起一轮时仍用模块常量 MIN_IDENTIFY_FRAMES（1 秒）。
+        if identify_seconds is None:
+            self.identify_frames = MIN_IDENTIFY_FRAMES
+        else:
+            self.identify_frames = max(
+                1, int(round(max(0.1, float(identify_seconds)) * 1000)) // FRAME_MS
+            )
         # 「说完了」判断（realtime 模式）：None = 没有 VAD，退回按固定时长切
         self._endpointer = endpointer
         # 播报中判「喊停」的第二个 VAD（和上面那个分开，免得状态互相污染）
@@ -510,6 +529,8 @@ class DeviceSession:
         # 还是送了但 VAD/识别没成（2026-12-01 真机排查用，一行日志，很便宜）
         self._rx_frames = 0
         self._ack_task = None
+        # 唤醒应答的「延后闸门」（D158）：唤醒后先等一小会儿，看有没有人接着说话
+        self._gate_task = None
         # 上次唤醒应答的时刻（detect 时）；防止同一句「小马」再触发一次应答
         self._acked_at = 0.0
         # 抢答输了：到这个时刻之前的这一轮直接丢掉（D100）
@@ -684,6 +705,7 @@ class DeviceSession:
             if isinstance(payload, dict):
                 await self._handle(payload)
         await self._cancel_turn()
+        self._cancel_wake_gate()
         if self._ack_task is not None:
             self._ack_task.cancel()
         if self._barge_task is not None:
@@ -931,14 +953,67 @@ class DeviceSession:
         })
 
     def _start_wake_ack(self, heard):
-        """唤醒应答。不能建成「一轮」：设备紧接着发 listen start，会被取消掉。"""
+        """唤醒应答。不能建成「一轮」：设备紧接着发 listen start，会被取消掉。
+
+        D158 起**不再立刻出声**：设备本地唤醒时我们还没有任何音频，谁来都属于
+        「不知道是谁」。先挂一个延后闸门，见 `_wake_gate`。
+        """
         if not self.wake_ack:
             return
         if heard and not self._is_wake_word(heard):
             return
+        if self._ack_task is not None and not self._ack_task.done():
+            return
+        if self.wake_ack_delay <= 0:
+            # 显式关掉延后（DEVICE_WAKE_ACK_DELAY=0）：保留旧的一唤醒就应答
+            self._acked_at = time.monotonic()
+            self._ack_task = asyncio.ensure_future(self._speak(self.wake_ack))
+            return
+        if self._gate_task is not None and not self._gate_task.done():
+            return
+        self._gate_task = asyncio.ensure_future(self._wake_gate())
+
+    async def _wake_gate(self):
+        """等一小会儿再应答：这段窗口里有人说话就闭嘴（D158）。
+
+        为什么要这个窗口：唤醒词是设备在本地认的，Mic 在此之前不开，所以喊「小马」
+        那段音频我们根本拿不到——**不存在「唤醒前验声纹」的可能**。能做的是等
+        用户真正开口，用那句话验声纹；验不过就一句不吭。代价是只喊一声「小马」
+        就等的人，要等 `wake_ack_delay` 才听到「在呢」。
+        """
+        deadline = time.monotonic() + self.wake_ack_delay
+        while time.monotonic() < deadline:
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                return
+            if self._closed:
+                return
+            if self._speech_started():
+                # 已经开口了：这一轮交给 `_run_turn`，验完声纹要么直接答、要么静默
+                print("🤐 唤醒后已经在说话，先不应答（等声纹判）", flush=True)
+                return
+        if self._closed or self._playing:
+            return
         self._acked_at = time.monotonic()
-        task = asyncio.ensure_future(self._speak(self.wake_ack))
-        self._ack_task = task
+        self._ack_task = asyncio.ensure_future(self._speak(self.wake_ack))
+
+    def _cancel_wake_gate(self):
+        """这一轮已经开始了：延后的应答不该再插进来（D158）。"""
+        task = self._gate_task
+        self._gate_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _speech_started(self):
+        """这一段里 VAD 有没有报出「真的在说话」。"""
+        endpointer = self._endpointer
+        if endpointer is None:
+            return False
+        try:
+            return endpointer.speech_ms >= WAKE_GATE_SPEECH_MS
+        except Exception:
+            return False
 
     async def _heartbeat_loop(self):
         """待机时定期发 `session idle`，把设备的「通道超时」计时刷掉。
@@ -1217,15 +1292,18 @@ class DeviceSession:
     def _unknown_allowed(self, frames, text=""):
         """没认出声纹时，这一轮要不要照常回答（D110）。
 
-        只在「确实有人登记过、这段音频够长、识别没出错」时才拦。三个条件里
-        任何一个不成立，认不出都不等于「不是家里人」——把主人挡在门外，比被
-        电视吵一句糟得多。要求登记声音的那一句也放行，否则新来的人永远登记不上。
+        只在「确实有人登记过、这段音频够长、识别没出错」时才拦。条件里任何一个
+        不成立，认不出都不等于「不是家里人」——把主人挡在门外，比被电视吵一句
+        糟得多。要求登记声音的那一句也放行，否则新来的人永远登记不上。
+
+        「够长」是 `identify_frames`（服务端按 `DEVICE_SPEAKER_MIN_SECONDS` 传，
+        默认 0.5 秒）：2026-12-09 实测 0.5 秒已经分得开，1 秒会把电视的短句漏过去。
         """
         if self.unknown_voice not in ("ignore", "brief"):
             return True
         if any(hint in (text or "") for hint in ENROLL_HINTS):
             return True
-        if len(frames) < MIN_IDENTIFY_FRAMES:
+        if len(frames) < self.identify_frames:
             return True
         if self._speaker_enrolled is None:
             return True
@@ -1236,6 +1314,9 @@ class DeviceSession:
 
     async def _run_turn(self):
         frames, self._frames = self._frames, []
+        # 这一轮开始了，延后应答就别再抢话（D158）：要么由这一轮验完声纹再答，
+        # 要么这一轮直接被声纹拦掉——两种都不该再插一句「在呢」。
+        self._cancel_wake_gate()
         # 抢答输给别的房间那台：这一轮（同一句话）不出声，直接回待机（D100）。
         # 只吞「唤醒后紧接的那一轮」，超过窗口的不受影响，免得它变成聋子。
         if self._skip_turn_until and time.monotonic() < self._skip_turn_until:
@@ -1290,16 +1371,8 @@ class DeviceSession:
             "type": "stt", "text": text, "session_id": self.session_id,
         })
 
-        # ④ 唤醒词：设备醒来后先把命中的词发上来（"小马"/"小马小马"…）。
-        # 这是「我在听」的信号，不是请求——当命令去答会变成「谁是小马」。
-        if self._is_wake_word(text):
-            # 刚在 detect 时答过「在呢」就别再答一遍：用户常常是「小马」说完
-            # 紧接着说下一句，第二次应答会把开头几个字盖掉（2026-11-30 真机：
-            # 「小马，今天有什么提醒」只到「有什么提醒？」）。
-            if self.wake_ack and time.monotonic() - self._acked_at > WAKE_ACK_REPEAT_SECONDS:
-                await self._speak(self.wake_ack)
-            return
-
+        # 声纹先算（D158）：连「只喊了一声小马」那一轮也要判——电视/短视频喊
+        # 「小马」不该得到应答，而那一轮能拿去验的音频正是这两个字。
         speaker = None
         identify_failed = False
         can_identify = self._identify is not None and bool(frames)
@@ -1315,8 +1388,32 @@ class DeviceSession:
 
         # 没认出声纹：按策略决定要不要答（D110）。识别过程本身失败不算「不是家里人」，
         # 照常回答——否则声纹服务抖一下，人就被晾在那儿。
-        if can_identify and speaker is None and not identify_failed \
-                and not self._unknown_allowed(frames, text):
+        unknown_blocked = (
+            can_identify and speaker is None and not identify_failed
+            and not self._unknown_allowed(frames, text)
+        )
+
+        # ④ 唤醒词：设备醒来后先把命中的词发上来（"小马"/"小马小马"…）。
+        # 这是「我在听」的信号，不是请求——当命令去答会变成「谁是小马」。
+        if self._is_wake_word(text):
+            if unknown_blocked:
+                print("🙅 唤醒词不是家里人的声音，不应答（%d 帧）" % len(frames),
+                      flush=True)
+                if self._endpointer is not None:
+                    self._endpointer.reset()
+                await self._send({
+                    "type": "session", "state": "idle",
+                    "session_id": self.session_id,
+                })
+                return
+            # 刚应答过就别再答一遍：用户常常是「小马」说完紧接着说下一句，
+            # 第二次应答会把开头几个字盖掉（2026-11-30 真机：
+            # 「小马，今天有什么提醒」只到「有什么提醒？」）。
+            if self.wake_ack and time.monotonic() - self._acked_at > WAKE_ACK_REPEAT_SECONDS:
+                await self._speak(self.wake_ack)
+            return
+
+        if unknown_blocked:
             if self.unknown_voice == "brief":
                 await self._speak(UNKNOWN_SPEAKER_REPLY)
             print("🙅 没认出声纹，这一轮不回答（%d 帧）：%s" % (

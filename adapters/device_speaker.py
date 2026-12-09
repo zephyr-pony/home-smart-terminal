@@ -15,14 +15,21 @@ from adapters import opus_codec
 
 SAMPLE_RATE = 16000
 MODEL_FILE = "speaker.onnx"
-# 少于 1 秒的音频算不出稳定的声纹（真机上短句「嗯」「停」很常见）
+# 默认要求 1 秒：登记样本越长越稳，短音频算出来的向量抖。
+# 但**判定**可以让调用方放宽（`min_seconds`）：2026-12-09 实测 0.5 秒也能分开
+# 家人和陌生人（0.769 vs 0.17–0.23），0.3 秒才塌。
 MIN_SAMPLES = SAMPLE_RATE
 
 
 class SpeakerEmbedder:
-    def __init__(self, model_path, threads=1):
+    def __init__(self, model_path, threads=1, min_seconds=None):
         self.model_path = model_path or ""
         self.threads = max(1, int(threads or 1))
+        # None = 默认 1 秒；给了就按调用方的下限（服务端判定用 DEVICE_SPEAKER_MIN_SECONDS）
+        if min_seconds is None:
+            self.min_samples = MIN_SAMPLES
+        else:
+            self.min_samples = max(1, int(float(min_seconds) * SAMPLE_RATE))
         self._extractor = None
         self._lock = threading.RLock()
         self._import_ok = None
@@ -48,7 +55,7 @@ class SpeakerEmbedder:
 
     def embed_pcm(self, pcm, sample_rate=SAMPLE_RATE):
         """16-bit 小端 PCM → embedding 列表；太短或算不出来返回 None。"""
-        if not pcm or len(pcm) // 2 < MIN_SAMPLES:
+        if not pcm or len(pcm) // 2 < self.min_samples:
             return None
         if sample_rate != SAMPLE_RATE:
             raise ValueError("声纹只接受 %d Hz，收到 %d" % (SAMPLE_RATE, sample_rate))

@@ -463,10 +463,12 @@ iPhone 的限制：必须在 iOS 16.4+，且只能从「添加到主屏幕」的
 | `DEVICE_VAD_SILENCE_MS` | `600` | 说过话之后连续静音多久算说完（realtime 模式靠它收尾） |
 | `DEVICE_SPEAKER_MODEL` | `$DATA_DIR/models/speaker.onnx` | 声纹模型（CAM++，28MB）；同 `fetch_asr_model.py` 一起下。只用来称呼，不作凭据 |
 | `DEVICE_SPEAKER_THRESHOLD` | `0.65` | 声纹余弦相似度阈值；认不出比叫错人好，别为了「都能认出来」调低 |
-| `DEVICE_UNKNOWN_SPEAKER` | `ignore` | 没认出声纹的一轮怎么处理：`answer` 照常答 / `ignore` 静默回待机 / `brief` 回一句就停。没人登记或音频不足 1 秒时自动照常回答 |
+| `DEVICE_UNKNOWN_SPEAKER` | `ignore` | 没认出声纹的一轮怎么处理：`answer` 照常答 / `ignore` 静默回待机 / `brief` 回一句就停。没人登记或音频不足 `DEVICE_SPEAKER_MIN_SECONDS` 时自动照常回答 |
+| `DEVICE_SPEAKER_MIN_SECONDS` | `0.5` | 声纹判定至少要这么长的音频。实测 0.5 秒即可分开家人和陌生人（D158）；调高会漏掉电视短句，调低会误拦家里人的短句 |
 | `DEVICE_STREAM_REPLY` | `1` | 流式播报：只对「确定没有写入」的最终回答边生成边合成；设 0 退回整段播报 |
 | `DEVICE_WAKE_WORDS` | `小马,小马小马,你好小马,小牛马` | 唤醒词文本（唤醒后设备先发这个词，别当成用户请求）；和固件配置对应 |
 | `DEVICE_WAKE_ACK` | `在呢，你说。` | 被叫醒时回一句；留空则安静待命 |
+| `DEVICE_WAKE_ACK_DELAY` | `0.7` | 唤醒应答延后多少秒（D158）：唤醒词在设备本地认，那一刻服务端没有音频，立刻应答等于谁来都应。期间有人开口就不出声，等声纹判完再决定；设 0 退回旧行为 |
 | `MAX_TEXT_CHARS` | `2000` | 单次文本上限 |
 | `MAX_CLIENT_ID_CHARS` | `128` | 会话 ID 上限 |
 | `MAX_UPLOAD_BYTES` | `10485760` | WAV 上传上限 |
