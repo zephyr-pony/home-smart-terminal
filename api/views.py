@@ -9,16 +9,21 @@ import asyncio
 import os
 import secrets
 import shutil
+import sqlite3
+import tempfile
 import threading
 import time
+import zipfile
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from agent import thinking, usage as usage_log
 from agent import lifespan as life
-from domain.space import list_spaces
+from domain.space import list_spaces, space_paths
 
 
 def build(srv):
@@ -40,6 +45,7 @@ def build(srv):
         )
         return {
             "ok": True,
+            "version": srv.config.APP_VERSION,
             "stt_ready": srv.stt is not None,
             "memory_count": memory_count,
             "item_count": item_count,
@@ -375,6 +381,35 @@ def build(srv):
         space.assistant.invalidate_hot_context()
         return {"ok": True, "action": "accept", "fact": fact}
 
+
+    @router.get("/api/ledger")
+    async def api_ledger(space: srv.Space = Depends(srv.current_space),
+                         _auth=Depends(srv.require_api_token)):
+        """数据账本（D159）：本地存了什么、这一阵向外发了几次。
+
+        只读。目的不是「管理数据」，是让用户**自己看得见**——产品页上说
+        「数据不出门」，能验证的那半句全靠这一页。多空间时只报当前空间。
+        """
+        return await asyncio.to_thread(ledger_sync, srv, space)
+
+
+    @router.get("/api/export")
+    async def api_export(space: srv.Space = Depends(srv.current_space),
+                         _auth=Depends(srv.require_api_token)):
+        """一键导出（D159）：把当前空间的库和文档原件打成一个 zip。
+
+        为什么不用「拷 data 目录」：SQLite 正在写的时候直接拷文件可能拿到半个
+        事务。这里每个库都用 `sqlite3.Connection.backup()` 出一份一致的快照。
+        打印原件不进包（几百 MB 的 PDF/图片，用户要的话单独取）。
+        """
+        folder, filename = await asyncio.to_thread(export_sync, space)
+        return FileResponse(
+            os.path.join(folder, filename),
+            media_type="application/zip",
+            filename=filename,
+            background=BackgroundTask(shutil.rmtree, folder, True),
+        )
+
     return router
 
 
@@ -653,6 +688,164 @@ def runtime_sync(srv, data_dir=None, print_dir=None):
         "disk_total_gb": round(total / 1073741824, 1),
         "disk_free_gb": round(free / 1073741824, 1),
     }
+
+
+# ---------- 数据账本 / 一键导出（D159）----------
+# 「数据不出门」里能自证的那一半：存了什么、向外发了几次。多空间时只报当前空间。
+
+# 这几条是架构事实，不是统计出来的：写死是因为它们的可信度来自「代码里就在本地做」，
+# 而不是来自一次读数。改这里之前先改代码。
+_NEVER_LEAVES = [
+    ("原始录音", "识别完即丢，不落盘"),
+    ("声纹 embedding", "只在本机库里比，不存原始录音"),
+    ("数据库文件", "记忆/物品/任务/事实/文档都在数据卷里"),
+    ("照片", "看图只在内存用一次，不进记忆"),
+]
+_LEAVES = [
+    ("问题文本", "发给 LLM 组织回答"),
+    ("检索命中的片段", "比如某条户号、某段说明书原文"),
+    ("天气 / 搜索关键词", "查天气、上网查的时候发出"),
+]
+
+
+def ledger_sync(srv, space):
+    """本地存了什么 + 这一阵向外发了几次。"""
+    assistant = space.assistant
+    store = getattr(getattr(assistant, "clarifier", None), "store", None)
+
+    rows = []
+
+    def add(key, label, fn):
+        if not callable(fn):
+            return
+        try:
+            value = int(fn() or 0)
+        except Exception:
+            value = None
+        rows.append({"key": key, "label": label, "count": value})
+
+    add("memories", "记忆", getattr(assistant.memory, "count", None))
+    add("items", "物品", getattr(assistant.items, "count", None))
+    add("tasks", "任务 / 提醒", getattr(assistant.tasks, "count", None))
+    add("facts", "事实（户号 / 地址 / 品牌…）",
+        getattr(assistant.facts, "count", None))
+    if store is not None:
+        add("entities", "实体（家里有哪些东西和人）",
+            lambda: len(store.list_entities() or []))
+        add("events", "事件流水（门锁 / 提醒）",
+            getattr(store, "count_events", None))
+    add("dialogue", "对话原文（会自动过期）",
+        getattr(assistant.dialogue, "count", None))
+    add("docs", "知识库文档", getattr(assistant.docs, "count", None))
+    printer = space.print_store
+    add("prints", "打印记录", getattr(printer, "count", None))
+    # 声纹库是进程级的，只服务默认空间（D110 的网页入口也只做默认空间）
+    if space.id == srv.DEFAULT_SPACE_ID:
+        add("speakers", "登记过声音的人", getattr(srv.speakers, "count", None))
+
+    try:
+        usage = usage_log.summary(30)
+    except Exception:
+        usage = {}
+    hosts = [
+        {"host": row.get("host") or "", "calls": row.get("calls") or 0,
+         "tokens": row.get("total") or 0}
+        for row in (usage.get("hosts") or [])
+    ]
+    return {
+        "ok": True,
+        "version": srv.config.APP_VERSION,
+        "space_id": space.id,
+        "stored": rows,
+        "runtime": runtime_sync(srv, space.dir, space.print_dir),
+        "outbound": {
+            "days": usage.get("days_window") or 30,
+            "calls": usage.get("calls") or 0,
+            "tokens": usage.get("total") or 0,
+            "today_calls": (usage.get("today") or {}).get("calls") or 0,
+            "hosts": hosts,
+            "cost": usage.get("cost"),
+            "priced": bool((usage.get("price") or {}).get("priced")),
+            "currency": (usage.get("price") or {}).get("currency") or "元",
+        },
+        "never_leaves": [{"what": what, "why": why}
+                         for what, why in _NEVER_LEAVES],
+        "leaves": [{"what": what, "when": when}
+                   for what, when in _LEAVES],
+    }
+
+
+# 导出包里放哪些库：用户自己的数据全在里面；push.db 是订阅端点，也算用户的。
+_EXPORT_DB_KEYS = ("memory", "items", "tasks", "facts", "agent", "prints",
+                   "dialogue", "speakers", "docs", "push")
+
+
+def _snapshot_db(src, dst):
+    """用 sqlite 的 backup 出一份一致快照（直接拷文件可能拿到半个事务）。"""
+    source = sqlite3.connect(src, timeout=10)
+    try:
+        target = sqlite3.connect(dst)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+
+
+def export_sync(space):
+    """把当前空间的库 + 文档原件打成一个 zip，返回 (临时目录, 文件名)。
+
+    打印原件不进包（几百 MB 的图片/PDF），用户要的话从打印目录单独取；
+    zip 落在临时目录里，响应发完由 BackgroundTask 整个删掉。
+    """
+    paths = space_paths(space.id)
+    folder = tempfile.mkdtemp(prefix="xiaoma-export-")
+    stamp = time.strftime("%Y%m%d-%H%M")
+    name = "xiaoma-export-%s-%s.zip" % (space.id, stamp)
+    zpath = os.path.join(folder, name)
+
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
+        for key in _EXPORT_DB_KEYS:
+            src = paths.get(key)
+            if not src or not os.path.exists(src):
+                continue
+            snap = os.path.join(folder, "snap-%s.db" % key)
+            try:
+                _snapshot_db(src, snap)
+            except (sqlite3.Error, OSError):
+                continue          # 单个库坏了不该让整包失败
+            zf.write(snap, "db/%s.db" % key)
+            try:
+                os.remove(snap)
+            except OSError:
+                pass
+        docs_dir = paths.get("docs_dir")
+        if docs_dir and os.path.isdir(docs_dir):
+            for root, _dirs, files in os.walk(docs_dir):
+                for fname in files:
+                    full = os.path.join(root, fname)
+                    rel = os.path.relpath(full, docs_dir)
+                    zf.write(full, os.path.join("docs", rel))
+
+        zf.writestr(
+            "README.txt",
+            "小马数据导出（版本 %s，空间 %s）\n\n"
+            "db/    每个库的一致快照（SQLite，可直接用 sqlite3 打开）\n"
+            "docs/  知识库里的原件（说明书、保修单）\n\n"
+            "没有放进来的：原始录音（本来就不存）、声纹原始音频（只存向量）、\n"
+            "打印原件（体积大，在打印目录里单独取）。\n"
+            % (_version_text(), space.id),
+        )
+    return folder, name
+
+
+def _version_text():
+    try:
+        from config import APP_VERSION
+        return APP_VERSION
+    except Exception:
+        return "dev"
 
 
 def lunar_text(day):

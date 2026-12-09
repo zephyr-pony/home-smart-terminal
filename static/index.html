@@ -316,6 +316,12 @@ html, body {
   width: 20px; height: 20px; flex: 0 0 auto; padding: 0; margin: 0;
   accent-color: var(--accent); cursor: pointer;
 }
+/* 数据账本：两栏小列表，手机上自动换行 */
+.ledger-list { margin: 8px 0; font-size: 13px; line-height: 1.7; }
+.ledger-list b { font-weight: 600; }
+.ledger-claims { margin: 8px 0; font-size: 12px; color: var(--text-secondary); }
+.ledger-claims div { margin-top: 2px; }
+.ledger-claims .ok { color: var(--accent); }
 .primary-btn {
   width: 100%; height: 42px; border: none; border-radius: var(--radius-sm);
   background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
@@ -897,6 +903,19 @@ html, body {
             <button class="bg-chip" data-bg="paper" type="button"><span class="paper" style="background:#faf4ea"></span>纯色纸底</button>
             <button class="bg-chip" data-bg="dawn" type="button"><span class="paper" style="background:linear-gradient(160deg,#fdf8f0,#f8e3cd 60%,#efd3b6)"></span>晨光渐变</button>
           </div>
+        </div>
+
+        <div class="section-title">数据账本</div>
+        <div class="card">
+          <div id="ledger-summary" class="muted">正在读取…</div>
+          <div id="ledger-stored" class="ledger-list"></div>
+          <div id="ledger-out" class="ledger-list"></div>
+          <div id="ledger-claims" class="ledger-claims"></div>
+          <div class="row-actions">
+            <button id="ledger-refresh" class="small-btn" type="button">刷新</button>
+            <button id="ledger-export" class="small-btn" type="button">导出全部数据（zip）</button>
+          </div>
+          <div id="ledger-msg" class="muted"></div>
         </div>
 
         <div class="section-title">系统配置</div>
@@ -1574,7 +1593,7 @@ html, body {
     if (name === 'board') loadBoard(false);
     if (name === 'overview') loadOverview();
     if (name === 'data') loadData(currentDataKind);
-    if (name === 'settings') { loadConfig(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); loadVehicles(); loadRules(); }
+    if (name === 'settings') { loadConfig(); loadLedger(); applyAppearance(); loadDialogue(); loadSpeakers(); loadDocs(); loadVehicles(); loadRules(); }
   }
 
   // ================= 看板（D82） =================
@@ -3244,6 +3263,72 @@ html, body {
       settingsMsg.textContent = '保存失败：' + requestErrorText(err);
     });
   }
+
+  // ---- 数据账本（D159）：本地存了什么、向外发了几次、能带走什么 ----
+  var ledgerSummary = document.getElementById('ledger-summary');
+  var ledgerStored = document.getElementById('ledger-stored');
+  var ledgerOut = document.getElementById('ledger-out');
+  var ledgerClaims = document.getElementById('ledger-claims');
+  var ledgerMsg = document.getElementById('ledger-msg');
+
+  function loadLedger() {
+    ledgerSummary.textContent = '正在读取…';
+    apiFetch('/api/ledger').then(function(d) {
+      var rt = d.runtime || {};
+      ledgerSummary.innerHTML = '版本 ' + esc(d.version || 'dev') +
+        ' · 本地数据 ' + esc(rt.core_mb == null ? '?' : rt.core_mb) + ' MB' +
+        ' · 打印原件 ' + esc(rt.print_mb == null ? '?' : rt.print_mb) + ' MB' +
+        ' · 磁盘剩余 ' + esc(rt.disk_free_gb == null ? '?' : rt.disk_free_gb) + ' GB';
+      var stored = (d.stored || []).map(function(row) {
+        return '<div>' + esc(row.label) + '：<b>' +
+          (row.count == null ? '未知' : row.count) + '</b></div>';
+      }).join('');
+      ledgerStored.innerHTML = '<div>本地存着</div>' + stored;
+      var out = d.outbound || {};
+      var hosts = (out.hosts || []).map(function(h) {
+        return esc(h.host || '未记录') + ' ×' + h.calls;
+      }).join('、');
+      ledgerOut.innerHTML = '<div>最近 ' + esc(out.days || 30) +
+        ' 天向外发：<b>' + esc(out.calls || 0) + '</b> 次（今天 ' +
+        esc(out.today_calls || 0) + ' 次，共 ' + esc(out.tokens || 0) +
+        ' token）</div><div>发给：' + (hosts || '还没有记录') + '</div>';
+      var never = (d.never_leaves || []).map(function(x) {
+        return '<div class="ok">✔ ' + esc(x.what) + '：' + esc(x.why) + '</div>';
+      }).join('');
+      var leaves = (d.leaves || []).map(function(x) {
+        return '<div>↗ ' + esc(x.what) + '：' + esc(x.when) + '</div>';
+      }).join('');
+      ledgerClaims.innerHTML = never + leaves;
+    }).catch(function(err) {
+      ledgerSummary.textContent = '账本读取失败：' + requestErrorText(err);
+    });
+  }
+
+  function exportAll() {
+    ledgerMsg.textContent = '正在打包…（库多或文档大时要等一会儿）';
+    // 必须走 fetch + blob：下载要带 Authorization，<a href> 带不上
+    fetch('/api/export', { headers: authHeaders({}) }).then(function(r) {
+      if (!r.ok) throw new Error(String(r.status));
+      return r.blob();
+    }).then(function(blob) {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'xiaoma-export.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function() { URL.revokeObjectURL(url); }, 10000);
+      ledgerMsg.textContent = '已开始下载。';
+    }).catch(function(err) {
+      ledgerMsg.textContent = '导出失败：' + requestErrorText(err);
+    });
+  }
+
+  var ledgerRefreshBtn = document.getElementById('ledger-refresh');
+  if (ledgerRefreshBtn) ledgerRefreshBtn.addEventListener('click', loadLedger);
+  var ledgerExportBtn = document.getElementById('ledger-export');
+  if (ledgerExportBtn) ledgerExportBtn.addEventListener('click', exportAll);
 
   // ---- Web Push 提醒通知 ----
   var pushStatus = document.getElementById('push-status');

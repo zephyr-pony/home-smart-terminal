@@ -19,6 +19,22 @@ _CONFIG_OVERRIDE = os.environ.get("CONFIG_OVERRIDE_PATH") or os.path.join(
 load_dotenv(_CONFIG_OVERRIDE, override=True)
 
 
+def _app_version():
+    """版本号只写在仓库根的 `VERSION` 里，发版时改那一处。
+
+    读不到就回 "dev"（本地直跑、还没打 tag 的部署不该因为缺文件启动失败）。
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read().strip() or "dev"
+    except OSError:
+        return "dev"
+
+
+APP_VERSION = _app_version()
+
+
 def _get(key, default):
     """读取环境变量，空值回退默认。"""
     val = os.environ.get(key)

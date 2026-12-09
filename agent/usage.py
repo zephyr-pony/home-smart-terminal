@@ -69,11 +69,14 @@ def _tokens(usage_data):
     }
 
 
-def record(model, usage_data, seconds, kind="chat"):
+def record(model, usage_data, seconds, kind="chat", host=""):
     """记一次调用。写失败不许影响回答；网关没给 usage 也照样记一条（tokens 记 0）。
 
     网关不给 usage 时记 `no_usage=True`，汇总里会说「有几成调用拿不到用量」，
     而不是把 0 混进平均值假装很便宜。
+
+    `host` 是这一发打给了谁（只有域名，不带路径和 query）。数据账本靠它回答
+    「今天向外发了几次、发给谁」——这是「数据不出门」里唯一能自证的那半句。
     """
     if not ENABLED:
         return
@@ -82,6 +85,7 @@ def record(model, usage_data, seconds, kind="chat"):
         "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "model": str(model or "")[:60],
         "kind": str(kind or "chat")[:12],
+        "host": host_of(host) if host else "",
         "seconds": round(float(seconds or 0), 2),
         "no_usage": not bool(usage_data),
     }
@@ -132,6 +136,19 @@ def _blank():
             "cached": 0, "reasoning": 0, "seconds": 0.0, "no_usage": 0}
 
 
+def host_of(url):
+    """把一个 URL 收成 `host[:port]`：账本只说「发给了谁」，不记路径和参数。
+
+    query 里可能有 key（有些网关就这么带），只留域名才敢给人看。
+    """
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    without_scheme = text.split("://", 1)[-1]
+    host = without_scheme.split("/", 1)[0].split("?", 1)[0]
+    return host[:80]
+
+
 def _add(bucket, item):
     bucket["calls"] += 1
     for key in ("prompt", "completion", "total", "cached", "reasoning"):
@@ -163,6 +180,7 @@ def summary(days=7):
 
     by_day = {}
     by_model = {}
+    by_host = {}
     total = _blank()
     for item in _read_all():
         day = str(item.get("at") or "")[:10]
@@ -174,6 +192,9 @@ def summary(days=7):
         model = str(item.get("model") or "未记录")
         model_bucket = by_model.setdefault(model, _blank())
         _add(model_bucket, item)
+        host = str(item.get("host") or "未记录")
+        host_bucket = by_host.setdefault(host, _blank())
+        _add(host_bucket, item)
 
     day_rows = []
     for day in sorted(by_day, reverse=True):
@@ -185,11 +206,18 @@ def summary(days=7):
         row = _finish(by_model[model])
         row["model"] = model
         model_rows.append(row)
+    host_rows = []
+    for host in sorted(by_host, key=lambda name: -by_host[name]["calls"]):
+        row = _finish(by_host[host])
+        row["host"] = host
+        host_rows.append(row)
 
     finished = _finish(total)
     finished["today"] = _finish(by_day.get(today.isoformat(), _blank()))
     finished["days"] = day_rows
     finished["models"] = model_rows
+    # 出站去给了谁（数据账本用）：只有域名和次数，不含任何内容
+    finished["hosts"] = host_rows
     finished["days_window"] = days
     finished["price"] = {
         "input": PRICE_INPUT,

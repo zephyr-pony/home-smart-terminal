@@ -182,7 +182,7 @@ class LLM:
                 if isinstance(data, dict):
                     usage_log.record(
                         body["model"], data.get("usage"),
-                        time.monotonic() - started, "chat",
+                        time.monotonic() - started, "chat", host=BASE_URL,
                     )
                 return data
             except (requests.RequestException, ValueError) as exc:
@@ -262,7 +262,7 @@ class LLM:
                 raise RuntimeError(f"LLM 流式请求失败：{_describe_error(exc)}") from exc
         usage_log.record(
             body["model"], result.get("usage"),
-            time.monotonic() - started, "stream",
+            time.monotonic() - started, "stream", host=BASE_URL,
         )
         return result
 
